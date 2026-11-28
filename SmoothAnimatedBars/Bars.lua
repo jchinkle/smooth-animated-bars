@@ -41,6 +41,7 @@ ns.Bars = Bars
 Bars.raid = {
     blocks = {},                     -- /sab raid test's blocks, by health bar
     built = {},                      -- health bar -> true, once it has its liquid
+    memberOf = {},                   -- bar -> { its button, "health" or "power" } (Bars.raid.SizeOf)
     LOOK_EVERY = 1,                  -- seconds between looks for raid frames the game has made since
     lookIn = 0,
     -- The liquid's ARTWORK 3..7 to BORDER -4..0, its bubbles and motes (OVERLAY 3, 4) to BORDER 2, 3; the tint of a
@@ -67,7 +68,7 @@ function Bars.raid.Rate()
     end
 end
 
-local IDLE_FPS = 30
+local IDLE_FPS = 20
 local FEED_EVERY = 0.05  -- seconds between handing the game bar's value to our hidden bar
 local STIR_EVERY = 0.4   -- at most one stir this often per bar
 local STIR = 0.15        -- splash intensity of a stir
@@ -175,20 +176,67 @@ local POWER_COLORS = {
     RUNIC_POWER = { 0, 0.82, 1 },
 }
 
+-- Whether any of the values is secret. Called many times a frame with one to three values: those are taken without a
+-- select() per value (each a call of its own), the same checks in the same order.
 local function Secret(...)
-    if not issecretvalue then return false end
-    for i = 1, select("#", ...) do
-        if issecretvalue((select(i, ...))) then return true end
+    local is = issecretvalue
+    if not is then return false end
+    local n = select("#", ...)
+    local a, b, c = ...
+    if is(a) then return true end
+    if n < 2 then return false end
+    if is(b) then return true end
+    if n < 3 then return false end
+    if is(c) then return true end
+    for i = 4, n do
+        if is((select(i, ...))) then return true end
     end
     return false
 end
 
 -- A region's width and height, or the fallbacks while the client keeps them secret: seen in game on the target's
--- health bar, whose size then cannot be compared.
+-- health bar, whose size then cannot be compared. A raid-style bar's comes from its button when it reads as nothing too
+-- (Bars.raid.SizeOf).
 local function Size(region, w0, h0)
     local w, h = region:GetWidth(), region:GetHeight()
-    if Secret(w, h) then return w0, h0 end
+    local is = issecretvalue -- Secret(w, h), asked every frame of each bar that shows
+    local secret = is and (is(w) or is(h))
+    if secret or w < 1 or h < 1 then
+        local rw, rh = Bars.raid.SizeOf(region)
+        if rw then return rw, rh end
+    end
+    if secret then return w0, h0 end
     return w, h
+end
+
+-- A raid-style bar's size worked out from its button, as the game lays it out (DefaultCompactUnitFrameSetup: 1 in from
+-- the button's edges, the power bar's 8 off the health when it shows), or nil for any other bar. The bar's own size comes
+-- from its anchors alone: 0 x 0 while the player is alone (seen with /sab raid), when the frame is built on, and secret,
+-- it seems, once the game has anchored it by a secret change in maximum health. With none ever known the liquid was never
+-- drawn though the game's fill was hidden, which is likely how the player's own frame stayed black until a /reload (seen).
+-- A button that will not say either leaves the size last known, or the game's 98 x 44 where there never was one.
+function Bars.raid.SizeOf(bar)
+    local m = Bars.raid.memberOf[bar]
+    if not m then return nil end
+    local frame = m[1]
+    local ok, fw, fh = pcall(frame.GetSize, frame)
+    if not ok or Secret(fw, fh) or type(fw) ~= "number" or type(fh) ~= "number" or fw < 4 or fh < 4 then
+        local b = Bars.stateOf[bar]
+        if b and b.width >= 1 and b.height >= 1 then return b.width, b.height end
+        fw, fh = 98, 44
+    end
+    local used = frame.powerBarUsedHeight
+    if Secret(used) or type(used) ~= "number" then used = 0 end
+    if m[2] == "power" then return fw - 2, used >= 1 and used or 8 end
+    return fw - 2, math.max(1, fh - 2 - used)
+end
+
+-- The size a bar is built at when the client keeps its own secret then: the game's for its frame.
+function Bars.GameSize(spot)
+    local health = spot.kind == "health"
+    if spot.party then return health and 70 or 74, health and 10 or 7 end
+    if spot.frame == "pet" or spot.frame == "tot" then return health and 70 or 77, health and 11 or 7 end
+    return 124, health and 20 or 10
 end
 
 -- A child of a game frame by its parentKey path, or nil.
@@ -424,6 +472,9 @@ function Bars.FillEffects(b)
     end
     b.opts = b.opts or {}
     for _, effect in ipairs(ns.Core.EFFECTS) do b.opts[effect] = ns.Core.Effect(key, effect) and true or false end
+    -- Factors, 1 at the editor's 100% (Liquid.lua: speed scales its time, intensity its front's waves).
+    b.opts.speed = ns.Core.EffectLevel(key, "animationSpeed")
+    b.opts.intensity = ns.Core.EffectLevel(key, "waveIntensity")
     return b.opts
 end
 
@@ -502,15 +553,23 @@ local function PlateColor(b)
     return { c[1] * PLATE_SHADE, c[2] * PLATE_SHADE, c[3] * PLATE_SHADE }
 end
 
+-- Bars of our taller frames (TallFrames.lua puts each here before handing it over): bar -> true.
+Bars.tall = {}
+
 -- The bar's own colour: health green (a flat bar's its own, unless unflat), or the game's colour for the unit's power
 -- type (a preview bar, and the Personal Resource Display's mana under a druid's form, name their power type).
 GameColor = function(b, unflat)
     if Bars.mirror.TIMERS[b.kind] then return Bars.mirror.Color(b.kind), Bars.mirror.TIMERS[b.kind] end
+    -- A tagged mob on the target, focus or a target of target (a plate's grey is its own colour, below).
+    if b.kind == "health" and not b.spot.flat and Bars.TapDenied(b) then return Bars.TAPPED, "TAPPED" end
     -- A raid frame's power takes its power type's colour, as the game's does (CompactUnitFrame_UpdatePowerColor).
     if (b.spot.raid or b.spot.raidLook) and b.kind == "health" and not unflat then return Bars.raid.Color(b), "HEALTH" end
     -- Another addon's bar with Your Colours on Their Bars (externalColors): Game Colour is the game's, as on its own
     -- frames, not the bar's (FlareUI's player bar in its class colour stayed tan under Game Colour, seen in game).
-    if b.spot.external and not unflat and ns.Core.Get("externalColors") then
+    -- So too on our own taller frames' bars (TallFrames.lua, Bars.tall), which stand for the game's: their own colour is
+    -- the StatusBar's untinted white over the game's art, and Game Colour (the default) drew a white liquid, grey on the
+    -- frame (reported by players after setting a Bar Height).
+    if b.spot.external and not unflat and (ns.Core.Get("externalColors") or Bars.tall[b.bar]) then
         b.plateSecret = nil
         return GameColor(b, true)
     end
@@ -651,9 +710,37 @@ local function FuryTheme(theme)
     }, { __index = theme })
 end
 
+-- Whether a bar's mob is tagged by another player, so its health shows grey whatever colour is picked (asked for by a
+-- player: a theme hid the game's grey on plates). The game's own test (CompactUnitFrame_IsTapDenied): not
+-- player-controlled and tap denied. A secret answer is taken as not tapped. An enemy plate (plateTapped) takes the
+-- plate's own colour, the game's grey; the game greys enemy plates only (greyOutWhenTapDenied). The target's, focus's
+-- and targets of target's health (targetTapped, asked for) take TAPPED: the game's target frame greys only its name
+-- strip and portrait (TargetFrameMixin:CheckFaction, on UNIT_FACTION), so their grey is the addon's.
+Bars.TAPPED = { 0.5, 0.5, 0.5 } -- the grey the game gives the target's portrait and a dead mob
+Bars.TAP_SETTING = { target = "targetTapped", focus = "targetTapped", tot = "targetTapped" }
+function Bars.TapDenied(b)
+    local spot = b.spot
+    if spot.preview or b.kind ~= "health" then return false end
+    if spot.plate then
+        if b.side ~= "enemy" or not ns.Core.Get("plateTapped") then return false end
+    else
+        -- Our taller frames' bars stand for the game's (Bars.tall); other addons' bars keep their own colours.
+        -- The target's own spot names no frame (ChoiceFor's fallback).
+        local key = Bars.TAP_SETTING[spot.frame or (b.unit == "target" and "target")]
+        if not key or not ns.Core.Get(key) or (spot.external and not Bars.tall[b.bar]) then return false end
+    end
+    local ok, controlled = pcall(UnitPlayerControlled, b.unit)
+    if not ok or Secret(controlled) or controlled then return false end
+    local okTap, denied = pcall(UnitIsTapDenied, b.unit)
+    return okTap and not Secret(denied) and denied == true
+end
+
 -- A bar's colour choice: its frame's, which can be to follow the player's (target, pet) or the target's (focus,
 -- targets of target). A preview's bars are the player's or the target's.
 local function ChoiceFor(b)
+    -- A tagged mob's health is grey whatever is picked (GameColor): a plate's is read every PLATE_COLOR_EVERY, the unit
+    -- frames' on UNIT_FACTION, as the game's target frame does.
+    if Bars.TapDenied(b) then return "game" end
     -- Another addon's bar keeps the colour that addon gives it, unless it asked for one of ours (AddBar's theme) or the
     -- player wants ours on every such bar (externalColors): then the colour picked for the frame it stands for, where
     -- Game Colour is the game's (GameColor).
@@ -716,7 +803,8 @@ end
 -- (SecretReturnsForAspect Alpha), which cannot be compared, so it is then set without looking.
 local function AlphaTo(region, alpha)
     local now = region:GetAlpha()
-    if Secret(now) or now ~= alpha then region:SetAlpha(alpha) end
+    local is = issecretvalue -- Secret(now): every frame on each bar's game fill
+    if (is and is(now)) or now ~= alpha then region:SetAlpha(alpha) end
 end
 
 -- How a bar can be seen: "shown", "hidden" (IsVisible says no) or "faded" (shown, but its effective alpha under 0.01).
@@ -726,11 +814,49 @@ end
 -- is under pcall: Forever's docs mark it RequiresScriptObjectAlphaAccess, which may refuse some frames.
 local function Sight(region)
     local v = region:IsVisible()
-    if Secret(v) then return "shown" end
+    local is = issecretvalue -- Secret(v) and Secret(a), every frame of each bar
+    if is and is(v) then return "shown" end
     if not v then return "hidden" end
     local ok, a = pcall(region.GetEffectiveAlpha, region)
-    if not ok or Secret(a) or type(a) ~= "number" then return "shown" end
+    if not ok or (is and is(a)) or type(a) ~= "number" then return "shown" end
     return a < 0.01 and "faded" or "shown"
+end
+
+-- A step's time since t0 added to the part's (ns.Timing, while /sab perf times every part), and the clock now.
+function Bars.TimeStep(part, t0)
+    local now = debugprofilestop()
+    local T = ns.Timing
+    T.ms[part] = (T.ms[part] or 0) + now - t0
+    T.calls[part] = (T.calls[part] or 0) + 1
+    return now
+end
+
+-- A bar nobody can see is not looked at every frame (RunBar): a hidden one until the client shows its frame again (the
+-- OnShow of our hidden bar on it, NewBar), a game bar Bar Height has faded under its own until it gives the frame back
+-- (Bars.Rest). Either way it is looked at again after SLEEP_CHECK, in case a wake never came.
+Bars.SLEEP_CHECK = 0.5
+
+function Bars.Sleep(b)
+    b.asleep, b.wakeIn = true, Bars.SLEEP_CHECK
+end
+
+function Bars.Wake(b)
+    b.asleep = nil
+end
+
+-- Bar Height (TallFrames.lua) fades the game's frame (alpha 0) while ours shows in its place, and gives it back after:
+-- its bars rest meanwhile, as they would sit faded, and are looked at the frame they are given back.
+function Bars.Rest(bar, on)
+    local b = Bars.stateOf[bar]
+    if not b then return end
+    if on then
+        -- Only once it has been seen faded: Bar Height asks each poll, from before its fade has taken.
+        if b.rested or b.sight ~= "faded" then return end
+        b.rested, b.unseen = true, true
+        Bars.Sleep(b)
+    else
+        b.rested, b.asleep = nil, nil
+    end
 end
 
 -- Whether one of our bars can be seen, as UpdateBar found it this frame (b.sight): asked again on every event and by
@@ -742,13 +868,21 @@ end
 -- What the game draws in the bar that the liquid replaces: the fill, and on the player's health bar
 -- the red bar of the health-loss animation. That one sits behind the game's fill, but once shown it
 -- draws over the liquid at the same frame level, so it hides with the fill.
+-- Every frame of each bar that shows, so AlphaTo is written out here.
 local function HideGameFill(bar, alpha, external)
     local fill = bar:GetStatusBarTexture()
-    if fill then AlphaTo(fill, alpha) end
+    local is = issecretvalue
+    if fill then
+        local now = fill:GetAlpha()
+        if (is and is(now)) or now ~= alpha then fill:SetAlpha(alpha) end
+    end
     if external then return end -- another addon's: only its fill
     local loss = bar.AnimatedLossBar
     local lossFill = type(loss) == "table" and loss.GetStatusBarTexture and loss:GetStatusBarTexture()
-    if lossFill then AlphaTo(lossFill, alpha) end
+    if lossFill then
+        local now = lossFill:GetAlpha()
+        if (is and is(now)) or now ~= alpha then lossFill:SetAlpha(alpha) end
+    end
 end
 
 local FuryOff -- the rage bar's fury going (below)
@@ -893,6 +1027,24 @@ end
 -- shown: true, false, or a secret (IsShown and IsVisible can answer with one, SecretReturnsForAspect Shown). A secret
 -- cannot be tested, and SetShown takes one only from untainted code, but SetAlphaFromBoolean takes one from addons
 -- (SimpleRegionAPI), so the copy then shows and the client fades it in or out by the game's own answer.
+-- mine:set(theirs:get()), under the caller's pcall with no function made for it: the copies run ten times a second for
+-- every text, and a function made each time (pcall(function() ... end)) is garbage the game has to collect.
+function Bars.Pass(mine, set, theirs, get)
+    mine[set](mine, theirs[get](theirs))
+end
+
+-- A frame's regions into a table kept for it, emptied past them (a new table each look was garbage).
+function Bars.RegionsInto(frame, t)
+    return Bars.Fill(t, frame:GetRegions())
+end
+
+function Bars.Fill(t, ...)
+    local n = select("#", ...)
+    for i = 1, n do t[i] = (select(i, ...)) end
+    for i = #t, n + 1, -1 do t[i] = nil end
+    return t
+end
+
 local function CopyText(mine, theirs, shown, whole, plate)
     local secret = Secret(shown)
     if not secret and not shown then
@@ -902,11 +1054,37 @@ local function CopyText(mine, theirs, shown, whole, plate)
     CopyFont(mine, theirs, plate)
     if whole then CopyNameHeight(mine) end
     -- Each on its own, so one the client refuses cannot keep the rest from being copied.
-    pcall(function() mine:SetTextColor(theirs:GetTextColor()) end)
-    pcall(function() mine:SetShadowColor(theirs:GetShadowColor()) end)
-    pcall(function() mine:SetShadowOffset(theirs:GetShadowOffset()) end)
-    pcall(function() mine:SetJustifyH(theirs:GetJustifyH()) end)
-    pcall(function() mine:SetJustifyV(theirs:GetJustifyV()) end)
+    pcall(Bars.Pass, mine, "SetTextColor", theirs, "GetTextColor")
+    -- The name's colour is a vertex colour over the text colour, the game's own (CompactUnitFrame_UpdateName: grey when
+    -- tapped, reaction, class) and plate addons' (Better Blizzard Plates): the copy stayed white over a coloured name.
+    -- Set only when it changes (a secret one every time): with no fourth value it may also reset the alpha, set below.
+    local okColor, r, g, b = pcall(theirs.GetVertexColor, theirs)
+    if okColor and (Secret(r, g, b) or r ~= mine.vr or g ~= mine.vg or b ~= mine.vb) then
+        if Secret(r, g, b) then mine.vr = nil else mine.vr, mine.vg, mine.vb = r, g, b end
+        pcall(mine.SetVertexColor, mine, r, g, b)
+    end
+    pcall(Bars.Pass, mine, "SetShadowColor", theirs, "GetShadowColor")
+    pcall(Bars.Pass, mine, "SetShadowOffset", theirs, "GetShadowOffset")
+    pcall(Bars.Pass, mine, "SetJustifyH", theirs, "GetJustifyH")
+    pcall(Bars.Pass, mine, "SetJustifyV", theirs, "GetJustifyV")
+    -- Plate addons scale the name and the health text, some ignoring the plate's own scale (Better Blizzard Plates'
+    -- name scale): the copy, at the plate's scale, showed as a second name behind the game's. GetScale can answer with a
+    -- secret (SecretReturnsForAspect Scale), which SetScale takes only untainted, so a secret one is left alone. Done as
+    -- Better Blizzard Plates does it, the flag turned the other way around SetScale: it found the size jumped otherwise.
+    local okIgnore, ignore = pcall(theirs.IsIgnoringParentScale, theirs)
+    local okScale, scale = pcall(theirs.GetScale, theirs)
+    if not (okIgnore and type(ignore) == "boolean") then ignore = mine.ignoreScale or false end
+    if not (okScale and type(scale) == "number" and not Secret(scale) and scale > 0) then scale = mine.scaleFrom or 1 end
+    if mine.ignoreScale ~= ignore or mine.scaleFrom ~= scale then
+        mine.ignoreScale, mine.scaleFrom = ignore, scale
+        if mine.SetIgnoreParentScale then
+            mine:SetIgnoreParentScale(not ignore)
+            mine:SetScale(scale)
+            mine:SetIgnoreParentScale(ignore)
+        else
+            mine:SetScale(scale)
+        end
+    end
     if whole then
         -- The name is one line, cut short to its width (wordwrap="false" in Blizzard_NamePlates.xml). The copy took
         -- wrapping from the game's name and wrapped a long name onto a second line in game, or, laid over the name's
@@ -915,7 +1093,7 @@ local function CopyText(mine, theirs, shown, whole, plate)
         if mine.SetMaxLines then pcall(mine.SetMaxLines, mine, 1) end
     else
         -- Forever's FontString has no GetWordWrap; CanWordWrap answers.
-        pcall(function() mine:SetWordWrap(theirs:CanWordWrap()) end)
+        pcall(Bars.Pass, mine, "SetWordWrap", theirs, "CanWordWrap")
     end
     -- The health texts are sized by their text, so a copy laid over their box would be cut short by any difference
     -- in width; it is pinned at the side its text is justified to instead. The name has a width of the game's (it is
@@ -934,36 +1112,88 @@ local function CopyText(mine, theirs, shown, whole, plate)
         end
     end
     mine:SetText(theirs:GetText())
+    -- Their own alpha too: plate addons hide the name with SetAlpha(0) (Better Blizzard Plates, to draw it elsewhere or
+    -- not at all), which IsShown does not see. It can be a secret (SecretReturnsForAspect Alpha), which SetAlpha takes.
+    local okAlpha, alpha = pcall(theirs.GetAlpha, theirs)
+    if not okAlpha or (not Secret(alpha) and type(alpha) ~= "number") then alpha = 1 end
     if secret then
-        if not (mine.SetAlphaFromBoolean and pcall(mine.SetAlphaFromBoolean, mine, shown, 1, 0)) then
+        -- Their alpha as the shown one, secret or not; should the client refuse a secret there, the copy shows at full
+        -- while the game shows the name.
+        local faded = mine.SetAlphaFromBoolean and (pcall(mine.SetAlphaFromBoolean, mine, shown, alpha, 0)
+            or pcall(mine.SetAlphaFromBoolean, mine, shown, 1, 0))
+        if not faded then
             mine:Hide()
             return
         end
-        mine.fromBoolean = true
-    elseif mine.fromBoolean then
-        mine.fromBoolean = nil
-        mine:SetAlpha(1)
+    elseif Secret(alpha) then
+        mine:SetAlpha(alpha)
+    else
+        AlphaTo(mine, alpha)
     end
     mine:Show()
+end
+
+-- Texts other addons put on a bar raised over a DoT marker (Over), besides the game's own (named): Health Bar Text
+-- Forever (github.com/Pirson-s-Addons/HealthBarTextForever) draws its own on the target's health bar
+-- (bar:CreateFontString) and fades the game's to alpha 0, so the copies of the game's showed nothing and its text lay
+-- under the raised liquid (reported by a player). Every other FontString on the bar is copied too, each into a copy of
+-- its own made the first time it is seen.
+function Bars.CopyOtherTexts(b, named)
+    local t = b.texts
+    t.other, t.regions = t.other or {}, t.regions or {}
+    local ok, regions = pcall(Bars.RegionsInto, b.bar, t.regions)
+    if not ok then return end
+    for _, r in ipairs(regions) do
+        local okType, kind = pcall(r.GetObjectType, r)
+        if not named[r] and okType and kind == "FontString" and r.GetText then
+            local mine = t.other[r]
+            if not mine then
+                mine = t.frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                t.other[r] = mine
+            end
+            local okShown, shown = pcall(r.IsShown, r)
+            if not okShown then shown = false elseif not Secret(shown) then shown = shown == true end
+            CopyText(mine, r, shown, false, false)
+        end
+    end
 end
 
 local function SyncPlateTexts(b)
     local t = b.texts
     if not t then return end
     local plate = b.spot.plate
+    local named = {}
     for i, key in ipairs(b.spot.texts or PLATE_TEXTS) do
         local theirs = b.bar[key]
         if type(theirs) == "table" and theirs.GetText then
+            named[theirs] = true
             local ok, shown = pcall(theirs.IsShown, theirs)
             -- A secret answer goes on as it is; a truth test on it would raise an error in the client.
             if not ok then shown = false elseif not Secret(shown) then shown = shown == true end
             CopyText(t[i], theirs, shown, false, plate)
         end
     end
+    if not b.spot.flat then Bars.CopyOtherTexts(b, named) end
     local name = b.unitFrame and b.unitFrame.name
     if type(name) == "table" and name.GetText then
         local ok, shown = pcall(name.IsVisible, name)
-        local inside = NameInsideBar()
+        -- The game's name is the unit frame's own (Blizzard_NamePlates.xml). Plate addons move it to frames of their
+        -- own: Better Blizzard Plates always does, two levels over the bar (RaiseNameAboveHealthBar), level with the
+        -- liquid and under its shading, so the copy is still wanted; only with its Raise Strata option (a HIGH frame) is
+        -- the name over everything of ours, and a copy there would only lie under it. So the copy is left out when the
+        -- name's frame is in another strata from the bar's, or above the copies' own level.
+        local over = false
+        local okParent, parent = pcall(name.GetParent, name)
+        if okParent and type(parent) == "table" and not Secret(parent) and parent ~= b.unitFrame then
+            local okS, theirs, ours = pcall(function() return parent:GetFrameStrata(), b.bar:GetFrameStrata() end)
+            local okL, level, mine = pcall(function() return parent:GetFrameLevel(), t.frame:GetFrameLevel() end)
+            if okS and not Secret(theirs, ours) and theirs ~= ours then
+                over = true
+            elseif okL and type(level) == "number" and type(mine) == "number" and not Secret(level, mine) then
+                over = level > mine
+            end
+        end
+        local inside = not over and NameInsideBar()
         if inside == nil then inside = Inside(name, b.bar) end
         if not ok or not inside then shown = false elseif not Secret(shown) then shown = shown == true end
         CopyText(t.name, name, shown, true, plate)
@@ -1275,14 +1505,18 @@ function Bars.mirror.SyncTexts(b)
 end
 
 local function NewBar(spot, bar)
-    local w, h = Size(bar, spot.plate and PLATE_W or spot.flat and PRD_W or 1,
-        spot.plate and PLATE_H or spot.flat and PRD_H or 1)
+    local gameW, gameH = Bars.GameSize(spot)
+    local w, h = Size(bar, spot.plate and PLATE_W or spot.flat and PRD_W or gameW,
+        spot.plate and PLATE_H or spot.flat and PRD_H or gameH)
     local b = { spot = spot, unit = spot.unit, kind = spot.kind, bar = bar, width = w, height = h, live = false,
                 idle = 0, feed = 0, stirAt = 0 }
 
     -- The hidden bar: its fill is never drawn, only anchored to.
     local proxy = CreateFrame("StatusBar", nil, bar)
     proxy:SetAllPoints(bar)
+    -- Ours and never hidden by us, so the client runs its OnShow whenever the game's bar becomes visible again: that
+    -- wakes a bar asleep while its frame was hidden (Bars.Sleep).
+    proxy:SetScript("OnShow", function() Bars.Wake(b) end)
     local track = proxy:CreateTexture(nil, "BACKGROUND")
     track:SetColorTexture(1, 1, 1, 1)
     proxy:SetStatusBarTexture(track)
@@ -1653,7 +1887,8 @@ FuryOff = function(b)
 end
 
 local function Fury(b, dt, w, h)
-    local c = ns.Core.Get("rageFury") and ShowsRage(b) and Curves()
+    -- Curves() written out: made once, false where the client has none.
+    local c = ns.Core.Get("rageFury") and ShowsRage(b) and (curves or (curves == nil and Curves()) or nil)
     local f = b.fury
     if not c then
         FuryOff(b)
@@ -1669,8 +1904,10 @@ local function Fury(b, dt, w, h)
         f.liquid:Snap(w)
         ListenForSpends()
     end
-    if w ~= f.liquid.width - ROOM or h ~= f.liquid.height then f.liquid:SetSize(w + ROOM, h) end
-    local now = GetTime()
+    local liquid = f.liquid
+    if w ~= liquid.width - ROOM or h ~= liquid.height then liquid:SetSize(w + ROOM, h) end
+    -- The frame's time, asked only on the frames that need it (a sample, a burst): it is the same all through a frame.
+    local now
 
     -- How much shows, from the rage itself. The last RELEASE_LAG seconds of it are kept for a burst.
     f.feed = f.feed - dt
@@ -1679,9 +1916,20 @@ local function Fury(b, dt, w, h)
         local ok, fury = pcall(UnitPowerPercent, b.unit, nil, false, c.fury)
         local ok2, ready = pcall(UnitPowerPercent, b.unit, nil, false, c.ready)
         if ok and ok2 then
-            local samples = f.samples
-            samples[#samples + 1] = { now, fury, ready }
-            while #samples > 1 and samples[2][1] <= now - RELEASE_LAG do table.remove(samples, 1) end
+            now = GetTime()
+            -- Each sample's table is used again once it is dropped (a new one twenty times a second was garbage). Nothing
+            -- keeps a sample past the frame it is read in (Release, the burst's end below).
+            local samples, spare = f.samples, f.spare
+            if not spare then
+                spare = {}
+                f.spare = spare
+            end
+            local n = #spare
+            local s = spare[n]
+            if s then spare[n] = nil else s = {} end
+            s[1], s[2], s[3] = now, fury, ready
+            samples[#samples + 1] = s
+            while #samples > 1 and samples[2][1] <= now - RELEASE_LAG do spare[#spare + 1] = table.remove(samples, 1) end
             if not f.held then
                 f.frame:SetAlpha(fury)
                 f.ready:SetAlpha(ready)
@@ -1692,7 +1940,7 @@ local function Fury(b, dt, w, h)
     -- A burst holds at the rage there was and fades, then the fury comes back in at what is left.
     local inner, bursting = 1, f.releaseAt ~= nil
     if bursting then
-        local age = now - f.releaseAt
+        local age = (now or GetTime()) - f.releaseAt
         if age < RELEASE_HOLD + RELEASE_FADE then
             inner = min(1, 1 - (age - RELEASE_HOLD) / RELEASE_FADE)
         else
@@ -1715,13 +1963,13 @@ local function Fury(b, dt, w, h)
 
     -- Always furious inside, and the full bar throbs like a heartbeat, two beats close together, each time spitting
     -- sparks from the front and making it tremble harder.
-    local liquid = f.liquid
     liquid:Warm(FURY_ENERGY)
     liquid:Storm(FURY_STORM)
     f.beat = f.beat + dt
     if f.beat >= READY_BEAT then
         f.beat = f.beat - READY_BEAT
-        local _, tip, to = FuryColors(f)
+        local theme = liquid.theme -- FuryColors(f), written out
+        local tip, to = theme.tip, theme.splashTo
         for _ = 1, READY_SPARKS do
             liquid:EmitMote(w - Rand(0, 6), Rand(2, math.max(2, h - 2)), Rand(-10, 50), Rand(20, 80), Rand(0.4, 0.9),
                 Rand(7, 11), tip, to, SPARK)
@@ -1730,18 +1978,32 @@ local function Fury(b, dt, w, h)
     local p = f.beat / READY_BEAT
     local throb = math.exp(-p * 10) + (p > 0.22 and 0.6 * math.exp(-(p - 0.22) * 10) or 0)
     f.flash = math.max(0, f.flash - dt / (RELEASE_HOLD + RELEASE_FADE))
-    local glow = FuryColors(f)
-    f.glow:SetVertexColor(glow[1], glow[2], glow[3])
+    local glow = liquid.theme.glow -- FuryColors(f), written out
+    local r, g, bl = glow[1], glow[2], glow[3]
+    -- The glow's and the wash's colour (the fury's glow) changes only with its theme, so it is set again only then. Each
+    -- one's alpha is set after it every frame, so the result is the same whether or not SetVertexColor puts it back to 1.
+    local newColor = r ~= f.glowR or g ~= f.glowG or bl ~= f.glowB
+    if newColor then
+        f.glowR, f.glowG, f.glowB = r, g, bl
+        f.glow:SetVertexColor(r, g, bl)
+    end
     f.glow:SetSize(h * 7 * (1 + 0.3 * throb + 0.5 * f.flash), h * 2.4)
     f.glow:SetAlpha(min(1, 0.4 + 0.5 * throb + 0.4 * f.flash))
-    f.wash:SetVertexColor(glow[1], glow[2], glow[3])
+    if newColor then f.wash:SetVertexColor(r, g, bl) end
     f.wash:SetAlpha(min(1, 0.05 + 0.2 * throb + 0.2 * f.flash))
     liquid:SetTremble(FURY_TREMBLE * (1 + 1.5 * throb))
 
     f.acc = f.acc + dt
-    if not bursting and f.acc < 1 / FURY_FPS then return end
+    if bursting then
+        -- Bursting, it keeps to the Animation Frame Rate as every moving liquid does (Liquid:Due; at Unlimited, every
+        -- frame). A warrior spends rage often enough that it bursts most of a fight, and every frame was most of the
+        -- fury's cost in game.
+        if not liquid:Due(dt) then return end
+    elseif not liquid:SlotDue(f.acc, 1 / FURY_FPS) then
+        return
+    end
     liquid:Update(f.acc, w)
-    f.acc = 0
+    f.acc, liquid.busyAcc = 0, 0
 end
 
 -- Whether a spell costs rage. A cost the client keeps secret counts.
@@ -1819,16 +2081,24 @@ function Bars.raid.Follow(b, dt)
 end
 
 local function UpdateBar(b, dt)
-    local bar = b.bar
+    local bar, spot = b.bar, b.spot -- spot read once: its fields are asked a dozen times a frame
+    -- While /sab perf times every part, each step's time too (Bars.TimeStep).
+    local lap = ns.Timing.on and debugprofilestop()
     b.sight = Sight(bar)
+    if lap then lap = Bars.TimeStep("bars > is it seen", lap) end
     if b.sight ~= "shown" then
         b.unseen = true
+        -- A hidden frame's bar sleeps until the game shows it again (its hidden bar's OnShow wakes it, NewBar), rather
+        -- than being asked every frame: with Bar Height and the party's bars, most of the bars the addon knows are hidden
+        -- or faded at once, and those checks were a third of the idle cost (tools/harness/bench.py --saved).
+        if b.sight == "hidden" or b.rested then Bars.Sleep(b) end
         return
     end
-    if b.spot.party then
+    b.rested = nil -- seen again whatever Bar Height said
+    if spot.party then
         PartyFollow(b, dt)
         if b.away then return end
-    elseif b.spot.raid then
+    elseif spot.raid then
         Bars.raid.Follow(b, dt)
         if b.away then return end
     end
@@ -1855,8 +2125,14 @@ local function UpdateBar(b, dt)
     elseif b.breathBubbles then
         Bars.mirror.UpdateBubbles(b, dt) -- the editor's example breath bar (Preview.CreateBreath)
     end
+    -- No size to draw at: the game's own fill shows meanwhile, never an empty bar.
+    local w, h = Size(bar, b.width, b.height)
+    if w < 1 or h < 1 then
+        HideGameFill(bar, 1, spot.external)
+        return
+    end
     -- The game can swap or reset its fill textures; keep them hidden under the liquid.
-    HideGameFill(bar, 0, b.spot.external)
+    HideGameFill(bar, 0, spot.external)
     -- Back after being hidden (the Personal Resource Display shown in combat only, the mana under a druid's form, a
     -- frame with no unit): the liquid starts where the bar is, not easing over from where it was, and calm, not
     -- finishing a burst from before it was hidden.
@@ -1873,15 +2149,15 @@ local function UpdateBar(b, dt)
         b.drawNow = true
         b.colorIn = 0 -- a flat bar's colour may have changed meanwhile (a druid shifting while it was hidden)
     end
+    if lap then lap = Bars.TimeStep("bars > size and game fill", lap) end
 
     b.feed = b.feed + dt
     if b.feed >= FEED_EVERY then
         b.feed = 0
         Feed(b, true)
     end
+    if lap then lap = Bars.TimeStep("bars > feed values", lap) end
 
-    local w, h = Size(bar, b.width, b.height)
-    if w < 1 or h < 1 then return end
     if w ~= b.width or h ~= b.height then
         b.width, b.height = w, h
         b.mover:SetWidth(w)
@@ -1891,12 +2167,12 @@ local function UpdateBar(b, dt)
     local idleFps = IDLE_FPS
     -- A flat bar's own colour can change under it (a plate once tapped, the Personal Resource Display's health with
     -- its class colour setting), and its texts are copies.
-    if b.spot.flat then
+    if spot.flat then
         b.colorIn = (b.colorIn or 0) - dt
         if b.colorIn <= 0 then
             b.colorIn = PLATE_COLOR_EVERY
             ApplyColor(b)
-            if not b.spot.plate and not b.spot.preview then RaisePlate(b) end
+            if not spot.plate and not spot.preview then RaisePlate(b) end
         end
         b.textIn = (b.textIn or 0) - dt
         if b.textIn <= 0 then
@@ -1912,7 +2188,7 @@ local function UpdateBar(b, dt)
             SyncPlateTexts(b)
         end
     end
-    if b.spot.external then
+    if spot.external then
         b.colorIn = (b.colorIn or 0) - dt
         if b.colorIn <= 0 then
             b.colorIn = External.LOOK_EVERY
@@ -1920,32 +2196,38 @@ local function UpdateBar(b, dt)
             if not b.live then return end -- turned vertical: dropped
         end
     end
-    if b.spot.party or b.spot.slow then idleFps = PARTY_FPS end
+    if lap then lap = Bars.TimeStep("bars > looks and texts", lap) end
+    if spot.party or spot.slow then idleFps = PARTY_FPS end
     -- An example in the editor that is not being edited (Preview.SetActive) idles slower still.
-    if b.spot.calm then idleFps = 10 end
-    if b.spot.raid then idleFps = Bars.raid.Rate() end
-    if b.spot.plate then
-        idleFps = b.spot.calm and 10 or PLATE_IDLE_FPS
+    if spot.calm then idleFps = 10 end
+    if spot.raid then idleFps = Bars.raid.Rate() end
+    if spot.plate then
+        idleFps = spot.calm and 10 or PLATE_IDLE_FPS
     else
-        Inflow(b, dt, w, h)
-        BuildUp(b, dt, w, h)
+        -- Each looked at only when it has something to do (their own first test), a call saved every frame.
+        if b.inflow then Inflow(b, dt, w, h) end
+        if b.waited then BuildUp(b, dt, w, h) end
         if b.kind == "power" then
-            local clock = debugprofilestop
-            local t0 = clock and clock()
+            -- Timed only while /sab perf times every part (lap), as the bar's own time is (OnUpdate).
+            local t0 = lap and debugprofilestop()
             Fury(b, dt, w, h)
-            if t0 then b.furyMs = (b.furyMs or 0) + (clock() - t0) end
+            if t0 then b.furyMs = (b.furyMs or 0) + (debugprofilestop() - t0) end
         end
     end
 
     -- Once settled only the idle wobble remains, so it drops to the idle rate. A party bar keeps to its rate busy too.
+    if lap then lap = Bars.TimeStep("bars > inflow, build-up, fury", lap) end
+    -- Moving, it updates every frame, or at the Animation Frame Rate (Liquid:Due).
     if b.drawNow then
-        b.drawNow, b.idle = nil, 0
-    elseif b.spot.party or b.spot.slow or b.liquid:IsQuiet() then
+        b.drawNow, b.idle, b.liquid.busyAcc = nil, 0, 0
+    elseif spot.party or spot.slow or b.liquid:IsQuiet() then
         b.idle = b.idle + dt
-        if b.idle < 1 / idleFps then return end
+        if not b.liquid:SlotDue(b.idle, 1 / idleFps) then return end -- on a frame of its own (Liquid:SlotDue)
         dt, b.idle = b.idle, 0
     else
+        dt = b.liquid:Due(dt)
         b.idle = 0
+        if not dt then return end
     end
     b.liquid:Update(dt, w)
 end
@@ -2202,6 +2484,7 @@ local perf = { done = {}, groups = {} }
 -- The unit frames' share is split again by group (PerfGroup), each with its own count of liquids showing: the
 -- Personal Resource Display and the party frames apart from the rest.
 local PERF_GROUPS = { "prd", "party", "raid", "addon" }
+perf.MS = { prd = "prdMs", party = "partyMs", raid = "raidMs", addon = "addonMs" } -- not joined every frame (no local: 200)
 
 local function PerfGroup(b)
     if b.spot.external then return "addon" end
@@ -2226,9 +2509,13 @@ local function PerfAdd(unitMs, plateMs, units, platesLive, groups)
     cur.unitMs, cur.plateMs = cur.unitMs + unitMs, cur.plateMs + plateMs
     cur.peak = math.max(cur.peak, unitMs + plateMs)
     cur.units, cur.plates = math.max(cur.units, units), math.max(cur.plates, platesLive)
-    for _, g in ipairs(PERF_GROUPS) do
-        cur[g .. "Ms"] = cur[g .. "Ms"] + groups[g .. "Ms"]
-        cur[g] = math.max(cur[g], groups[g])
+    if groups then
+        cur.detailed = true
+        for _, g in ipairs(PERF_GROUPS) do
+            local key = perf.MS[g]
+            cur[key] = cur[key] + groups[key]
+            cur[g] = math.max(cur[g], groups[g])
+        end
     end
 end
 
@@ -2248,6 +2535,12 @@ end
 
 local function RunBar(b, dt)
     if not b.live or b.err then return false end
+    -- Asleep (Bars.Sleep): not looked at until woken, or looked at again after Bars.SLEEP_CHECK.
+    if b.asleep then
+        b.wakeIn = (b.wakeIn or 0) - dt
+        if b.wakeIn > 0 then return false end
+        b.asleep = nil
+    end
     local ok, err = pcall(UpdateBar, b, dt)
     if not ok then
         b.err = tostring(err)
@@ -2263,8 +2556,12 @@ local function RunBar(b, dt)
         if b.spot.external then b.reported = true end
         if b.token then plateOf[b.token] = nil end
     end
-    -- Counted for /sab perf only while it shows: a hidden frame's bar (no focus, no pet) costs next to nothing.
-    return ok and Seen(b)
+    -- Counted for /sab perf only while it shows: a hidden frame's bar (no focus, no pet) costs next to nothing. Seen(b),
+    -- written out.
+    if not ok then return false end
+    local sight = b.sight
+    if sight == nil then sight = Sight(b.bar) end
+    return sight == "shown"
 end
 
 -- An error in one bar is kept for /sab debug and reported once, and that bar goes back to the
@@ -2297,25 +2594,54 @@ end
 local function OnUpdate(_, elapsed)
     local dt = min(elapsed, 0.1)
     if dt <= 0 then return end
+    ns.Liquid.Tick(dt) -- the frame count the liquids take turns by (Liquid:SlotDue)
     local clock = debugprofilestop
     local t0 = clock and clock()
     local units, live, raid = 0, 0, 0
-    local groups = perf.groups
-    for _, g in ipairs(PERF_GROUPS) do groups[g .. "Ms"], groups[g] = 0, 0 end
-    for _, b in pairs(bars) do
-        local g = clock and PerfGroup(b)
-        local tb = clock and clock()
-        local shows = RunBar(b, dt)
-        if shows then
-            units = units + 1
-            if b.spot.raid then raid = raid + 1 end
+    -- Each bar and group is timed only while /sab perf times every part (ns.Timing.on): two clock reads and the
+    -- bookkeeping for each of the forty or so bars, every frame, were a few percent of what the addon cost.
+    local groups = clock and ns.Timing.on and perf.groups or nil
+    -- Most of the forty or so bars here are off or asleep (Bars.Sleep), and a RunBar call each for nothing was a fifth of
+    -- this file's Lua work a frame. So RunBar's first tests are written out in each loop below: a bar that is not live
+    -- or has failed is passed over, and a sleeping one has its wait counted down as RunBar would, woken (asleep cleared,
+    -- so RunBar does not count it again) only once the wait is over.
+    if groups then
+        for _, g in ipairs(PERF_GROUPS) do groups[perf.MS[g]], groups[g] = 0, 0 end
+        for _, b in pairs(bars) do
+            local due = b.live and not b.err
+            if due and b.asleep then
+                local wait = (b.wakeIn or 0) - dt
+                b.wakeIn = wait
+                if wait > 0 then due = false else b.asleep = nil end
+            end
+            -- Timed only when it runs: one that does not costs next to nothing.
+            if due then
+                local g = PerfGroup(b)
+                local tb = clock()
+                local shows = RunBar(b, dt)
+                if shows then
+                    units = units + 1
+                    if b.spot.raid then raid = raid + 1 end
+                end
+                local ms = clock() - tb
+                b.perfMs = (b.perfMs or 0) + ms
+                if g then
+                    groups[perf.MS[g]] = groups[perf.MS[g]] + ms
+                    if shows then groups[g] = groups[g] + 1 end
+                end
+            end
         end
-        if tb then
-            local ms = clock() - tb
-            b.perfMs = (b.perfMs or 0) + ms
-            if g then
-                groups[g .. "Ms"] = groups[g .. "Ms"] + ms
-                if shows then groups[g] = groups[g] + 1 end
+    else
+        for _, b in pairs(bars) do
+            local due = b.live and not b.err
+            if due and b.asleep then
+                local wait = (b.wakeIn or 0) - dt
+                b.wakeIn = wait
+                if wait > 0 then due = false else b.asleep = nil end
+            end
+            if due and RunBar(b, dt) then
+                units = units + 1
+                if b.spot.raid then raid = raid + 1 end
             end
         end
     end
@@ -2332,12 +2658,21 @@ local function OnUpdate(_, elapsed)
     end
     local t1 = clock and clock()
     if next(pending) then TryPending() end
-    for _, b in pairs(plates) do if RunBar(b, dt) then live = live + 1 end end
+    for _, b in pairs(plates) do
+        -- RunBar's first tests written out, as for the bars above: the pool's plates without a mob pass by.
+        local due = b.live and not b.err
+        if due and b.asleep then
+            local wait = (b.wakeIn or 0) - dt
+            b.wakeIn = wait
+            if wait > 0 then due = false else b.asleep = nil end
+        end
+        if due and RunBar(b, dt) then live = live + 1 end
+    end
     if partyWaiting then LookForParty(dt) end
     if Bars.raid.watch then Bars.raid.Look(dt) end
     if clock then
         PerfAdd(t1 - t0, clock() - t1, units, live, groups)
-        PerfBars(perf.cur)
+        if groups then PerfBars(perf.cur) end
     end
 end
 
@@ -2386,7 +2721,16 @@ local function OnEvent(_, event, unit, ...)
         local pb = plateOf[unit]
         if pb and pb.live and STIR_EVENTS[event] == "health" then Stir(pb) end
         OnPlateEvent(event, unit)
-        -- The same unit can be the target or focus as well, which the frames' own events cover.
+        -- The same unit can be the target or focus as well, which the frames' own events cover. A target of target
+        -- has no events of its own: a mob tagged by another player (Bars.TapDenied) says so here, on its plate, so
+        -- those bars' colours are worked out again.
+        if event == "UNIT_FACTION" then
+            for _, b in pairs(bars) do
+                if b.live and b.kind == "health" and (b.unit == "targettarget" or b.unit == "focustarget") then
+                    ApplyColor(b)
+                end
+            end
+        end
         return
     end
     if event == "GROUP_ROSTER_UPDATE" then
@@ -2415,7 +2759,9 @@ local function OnEvent(_, event, unit, ...)
                 ApplyColor(b)
                 Feed(b, false)
             elseif b.unit == unit then
-                if event == "UNIT_DISPLAYPOWER" then -- druid forms
+                if event == "UNIT_FACTION" then -- tagged by another player (Bars.TapDenied), or turned hostile
+                    if b.kind == "health" then ApplyColor(b) end
+                elseif event == "UNIT_DISPLAYPOWER" then -- druid forms
                     -- A flat bar's colour is the bar's, which the game sets in its own handler of this event, perhaps
                     -- after ours: it is read on the next update.
                     if b.kind == "power" then
@@ -2436,9 +2782,11 @@ local function OnEvent(_, event, unit, ...)
 end
 
 local EVENTS = { "PLAYER_TARGET_CHANGED", "UNIT_DISPLAYPOWER", "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE",
-                 "UNIT_MAXPOWER", "UNIT_TARGET", "UNIT_PET", "PLAYER_FOCUS_CHANGED", "GROUP_ROSTER_UPDATE" }
-local PLATE_EVENTS = { "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "UNIT_FACTION" }
-local BOTH = { UNIT_HEALTH = true, UNIT_MAXHEALTH = true } -- the frames' events that the plates use too
+                 "UNIT_MAXPOWER", "UNIT_TARGET", "UNIT_PET", "PLAYER_FOCUS_CHANGED", "GROUP_ROSTER_UPDATE",
+                 "UNIT_FACTION" }
+local PLATE_EVENTS = { "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED" }
+-- The frames' events that the plates use too (UNIT_FACTION: a mob turning hostile, or tagged by another player).
+local BOTH = { UNIT_HEALTH = true, UNIT_MAXHEALTH = true, UNIT_FACTION = true }
 
 -- The mirror timers' events. A timer frame the game makes only on first use is built on once it is there (a frame
 -- later, after the game's own handler has set it up), and a breath bar stirs as its timer starts, turns or pauses.
@@ -2539,6 +2887,7 @@ function Bars.raid.AddSpots()
                 local bar = e.frame[k.field]
                 if IsBar(bar) and not r.built[bar] then
                     r.built[bar] = true
+                    r.memberOf[bar] = { e.frame, k.kind }
                     local unit = e.frame.displayedUnit or e.frame.unit
                     if type(unit) ~= "string" or Secret(unit) then unit = "player" end
                     local spot = { key = k.key, frame = "raid", optional = true, raid = true, slow = true, unit = unit,
@@ -2627,8 +2976,8 @@ function Bars.Apply()
     local looking = waiting or Bars.raid.watch
     if (any > 0 or platesOn or looking) and not driver then
         driver = CreateFrame("Frame")
-        driver:SetScript("OnUpdate", OnUpdate)
-        driver:SetScript("OnEvent", OnEvent)
+        driver:SetScript("OnUpdate", ns.Timed("bars", OnUpdate))
+        driver:SetScript("OnEvent", ns.Timed("bars: events", OnEvent))
     end
     External.unitEvents = live > 0
     if driver then
@@ -2911,8 +3260,8 @@ end
 function External.Wake()
     if not driver then
         driver = CreateFrame("Frame")
-        driver:SetScript("OnUpdate", OnUpdate)
-        driver:SetScript("OnEvent", OnEvent)
+        driver:SetScript("OnUpdate", ns.Timed("bars", OnUpdate))
+        driver:SetScript("OnEvent", ns.Timed("bars: events", OnEvent))
     end
     driver:Show()
     if not External.unitEvents then
@@ -3477,8 +3826,32 @@ function Bars.raid.Listen()
     end)
 end
 
+-- Our liquid's state on one raid-style bar, for /sab raid: asked for after a player's own raid frame showed black until
+-- a /reload (reported twice, cause not found): which unit it follows, whether it runs (its clock, liquid.t, moves
+-- between two reports), where its front is, its colour and tint, and what of it shows.
+function Bars.raid.Ours(bar)
+    local b = type(bar) == "table" and Bars.stateOf[bar]
+    if not b or not b.spot or not b.spot.raid then return "ours: no liquid built on this bar" end
+    local shown = 0
+    for _, t in ipairs(b.liquid.textures) do
+        if t:IsShown() then shown = shown + 1 end
+    end
+    local function Num(v) return Secret(v) and "secret" or tostring(v) end
+    local lo, hi = b.proxy:GetMinMaxValues()
+    local fill = bar:GetStatusBarTexture()
+    local tint = b.plateTint
+    return string.format("ours: width %s, live %s, error %s, unit %s, offline %s, sight %s, waiting to show %s, clip shown %s, "
+        .. "game fill alpha %s, our value %s of %s..%s, front at %.1f of %.1f (back %.1f), clock %.2f, quiet %s, "
+        .. "textures shown %d/%d, colour %s, colour secret %s, tint shown %s, theme fill %s",
+        Num(bar:GetWidth()), YesNo(b.live), b.err or "none", tostring(b.unit), YesNo(b.away), tostring(b.sight), YesNo(b.unseen),
+        YesNo(b.clip:IsShown()), fill and Num(fill:GetAlpha()) or "none", Num(b.proxy:GetValue()), Num(lo), Num(hi),
+        b.liquid.edge or -1, b.width or -1, b.liquid.back or -1, b.liquid.t or -1, YesNo(b.liquid:IsQuiet()),
+        shown, #b.liquid.textures, tostring(b.colorKey), YesNo(b.plateSecret), YesNo(tint and tint:IsShown()),
+        b.liquid.theme and b.liquid.theme.fillB and string.format("%.2f %.2f %.2f", unpack(b.liquid.theme.fillB)) or "?")
+end
+
 -- The report: full (every line, saved) and brief (for the chat window: the first shown frame of each kind in detail,
--- then a line for each of the first few shown frames).
+-- then a line for each of the first few shown frames, and the player's own frames always).
 function Bars.RaidDebug()
     local r = Bars.raid
     r.Listen()
@@ -3518,7 +3891,12 @@ function Bars.RaidDebug()
                 Ask(rawget(_G, "UnitIsDeadOrGhost"), unit))
         end
         out[#out + 1] = "  " .. Bar("health", f.healthBar, f)
+        local okH, ours = pcall(r.Ours, f.healthBar)
+        out[#out + 1] = "    " .. (okH and ours or ("ours: report failed, " .. tostring(ours)))
+        if ns.HealMarker and ns.HealMarker.DebugBar then out[#out + 1] = "    " .. ns.HealMarker.DebugBar(f.healthBar) end
         out[#out + 1] = "  " .. Bar("power", f.powerBar, f)
+        local okP, oursP = pcall(r.Ours, f.powerBar)
+        out[#out + 1] = "    " .. (okP and oursP or ("ours: report failed, " .. tostring(oursP)))
     end
     -- What the button and its health bar draw, and where: the layers the liquid would have to sit among.
     local function Parts(out, e)
@@ -3605,6 +3983,20 @@ function Bars.RaidDebug()
         end
     end
     if listed > 8 then brief[#brief + 1] = string.format("... and %d more shown frames in the saved report", listed - 8) end
+    -- The player's own frames, in full in chat too, wherever they are in the list (a player's own frame showed black
+    -- until a /reload; see Bars.raid.Ours).
+    local own = 0
+    for _, e in ipairs(frames) do
+        local unit = e.frame.displayedUnit or e.frame.unit
+        local okMe, me = false, false
+        if type(unit) == "string" and not Secret(unit) then okMe, me = pcall(UnitIsUnit, unit, "player") end
+        if okMe and not Secret(me) and me then
+            own = own + 1
+            brief[#brief + 1] = "your own frame:"
+            Frame(brief, e)
+        end
+    end
+    Both("your own frames: " .. own)
     local hidden = {}
     for _, e in ipairs(frames) do
         local v = e.frame.IsShown and e.frame:IsShown()
@@ -3685,21 +4077,45 @@ function Bars.Perf()
     end
     out[#out + 1] = string.format("Over the last %d s (%d frames):", #perf.done, frames)
     out[#out + 1] = Line("unit frames", unitMs, units)
-    -- Of which: the display's and the party's, where there were any.
-    for _, group in ipairs({ { "prd", "  of which the Personal Resource Display" }, { "party", "  of which the party" },
-                          { "raid", "  of which the raid frames" }, { "addon", "  of which other addons' bars" } }) do
-        local g, label = group[1], group[2]
-        local ms, n = 0, 0
-        for _, s in ipairs(perf.done) do ms, n = ms + (s[g .. "Ms"] or 0), math.max(n, s[g] or 0) end
-        if n > 0 then out[#out + 1] = Line(label, ms, n) end
-    end
     out[#out + 1] = Line("nameplates", plateMs, platesLive)
     if platesLive > 0 then
         out[#out + 1] = string.format("  that is %.3f ms a frame per nameplate", plateMs / frames / platesLive)
     end
+    out[#out + 1] = string.format("slowest frame: %.2f ms", peak)
+    local textures = 0
+    Each(function(b) if b.live then textures = textures + #b.liquid.textures end end)
+    out[#out + 1] = string.format("textures in live liquids: %d", textures)
+    local kb = Memory()
+    if kb then out[#out + 1] = string.format("addon memory: %.0f KB", kb) end
+    out[#out + 1] = "Only the liquid's updates are timed, not the client drawing it: compare fps with the setting on and off."
+    return out
+end
+
+-- The unit frames by group (the display's, the party's...) and the costliest bars with their fury's share, over the
+-- seconds each bar was timed in (OnUpdate times them only while /sab perf times every part): printed at its end.
+function Bars.PerfDetail()
+    local out, frames = {}, 0
+    local seconds = {}
+    for _, s in ipairs(perf.done) do
+        if s.detailed then
+            seconds[#seconds + 1] = s
+            frames = frames + s.frames
+        end
+    end
+    if frames == 0 then return out end
+    local function Line(label, ms, n)
+        return string.format("%s: %d liquid%s, %.3f ms a frame", label, n, n == 1 and "" or "s", ms / frames)
+    end
+    for _, group in ipairs({ { "prd", "  of which the Personal Resource Display" }, { "party", "  of which the party" },
+                          { "raid", "  of which the raid frames" }, { "addon", "  of which other addons' bars" } }) do
+        local g, label = group[1], group[2]
+        local ms, n = 0, 0
+        for _, s in ipairs(seconds) do ms, n = ms + (s[perf.MS[g]] or 0), math.max(n, s[g] or 0) end
+        if n > 0 then out[#out + 1] = Line(label, ms, n) end
+    end
     -- The costliest unit frame bars, each with its fury's share (party members' bars by their unit).
     local byBar = {}
-    for _, s in ipairs(perf.done) do
+    for _, s in ipairs(seconds) do
         for label, e in pairs(s.bars or {}) do
             local t = byBar[label] or { label = label, ms = 0, fury = 0 }
             t.ms, t.fury = t.ms + e.ms, t.fury + e.fury
@@ -3714,13 +4130,9 @@ function Bars.Perf()
         out[#out + 1] = string.format("  %s: %.3f ms a frame%s", t.label, t.ms / frames,
             t.fury > 0 and string.format(" (its rage fury %.3f)", t.fury / frames) or "")
     end
-    out[#out + 1] = string.format("slowest frame: %.2f ms", peak)
-    local textures = 0
-    Each(function(b) if b.live then textures = textures + #b.liquid.textures end end)
-    out[#out + 1] = string.format("textures in live liquids: %d", textures)
-    local kb = Memory()
-    if kb then out[#out + 1] = string.format("addon memory: %.0f KB", kb) end
-    out[#out + 1] = "Only the liquid's updates are timed, not the client drawing it: compare fps with the setting on and off."
+    if #out > 0 then
+        table.insert(out, 1, string.format("The unit frames' bars over the %d s timed (%d frames):", #seconds, frames))
+    end
     return out
 end
 
@@ -3732,7 +4144,8 @@ function Bars.PerfSnapshot()
     for i, s in ipairs(perf.done) do
         seconds[i] = { frames = s.frames, unitMs = s.unitMs, plateMs = s.plateMs, peak = s.peak, units = s.units,
                        plates = s.plates, prdMs = s.prdMs, prd = s.prd, partyMs = s.partyMs, party = s.party,
-                       raidMs = s.raidMs, raid = s.raid, addonMs = s.addonMs, addon = s.addon, bars = s.bars }
+                       raidMs = s.raidMs, raid = s.raid, addonMs = s.addonMs, addon = s.addon, bars = s.bars,
+                       detailed = s.detailed }
     end
     local textures = 0
     Each(function(b) if b.live then textures = textures + #b.liquid.textures end end)

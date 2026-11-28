@@ -4,7 +4,7 @@
 
 **Liquid health and power bars for WoW Forever: your unit frame, your target's, pet's, focus's and target of target's, your party and raid, the Personal Resource Display and nameplates.** Waves, swirls, bubbles, sparkles and lightning fill the bars you watch all fight, and they show what's coming: your heals, bandages, food and drink pour into your bars, and your DoTs eat into your target's.
 
-Your frames stay the game's own; only the fill changes. A short setup on your first login lets you pick a look, or skip it.
+Your frames stay the game's own; only the fill changes, unless you make their bars taller. A short setup on your first login lets you pick a look, or skip it.
 
 ## Features
 
@@ -12,6 +12,7 @@ Your frames stay the game's own; only the fill changes. A short setup on your fi
 *   **Raid frames (optional):** health and power for every raid member, and for your party in raid-style frames.
 *   **Nameplates (optional):** enemy and friendly nameplates, with your DoTs on every mob that has them.
 *   **The Personal Resource Display:** the game's extra health and power bars, with everything your own frame gets.
+*   **Bar Height (optional):** make any frame's health and power bars taller, the frame drawn from the game's own art.
 *   **The breath and fatigue bars:** the liquid in the bars the game shows under water and out in open sea, with bubbles rising off the breath bar and drops falling off the fatigue bar as they run out.
 *   **Every power type:** mana, rage, energy and focus, in the game's colours.
 *   **Follows the fight:** the liquid moves to wherever the game's bar is, and stirs with every hit, heal and tick.
@@ -102,16 +103,18 @@ _Priest: Renew and Flash Heal show in gold ahead of the health, then a bandage i
 
 _Druid: Moonfire on the target, Rejuvenation ticking, and Healing Touch landing._
 
-On by default, under Heal Marker in the editor. The health your own heals will still restore shows ahead of your health:
+On by default, under Heal Marker in the editor. The health your own heals will still restore shows ahead of your health, and ahead of your party and raid members' health on the party and raid-style frames:
 
 *   **Colours:** gold for priest and paladin heals, green for druid and shaman heals and bandages. Two at once show side by side.
 *   **Cast heals** show at their lowest roll while you cast, and burst in as they land.
 *   **Heals over time** (Renew, Rejuvenation, Regrowth) count down tick by tick.
 *   **Bandages** tick every second. If damage interrupts one, the rest drops away.
 *   **It uses your spells' tooltips,** as WoW Forever hides your health and each heal's size from addons. Healing past full is cut off at the end of the bar.
-*   **Your own heals on yourself only.** Heals from others depend on their gear, so they keep the game's bar. Yours replace the game's flat teal bar while they show.
+*   **On yourself, your party and your raid.** On party and raid members it shows while their health has the liquid. Raid-style frames show all your heals on someone in one colour, the first heal's.
+*   **Other players' heals** show too, as a silvery teal liquid after yours, while another player is casting a heal on someone. The size is the game's own prediction, the same one its flat bar shows.
+*   **It takes over the game's bars:** the game's flat prediction bars for your heals and others' stay hidden while the marker shows.
 
-It reads English spell text, so on other client languages it may miss your heals, food or drink.
+It reads spell text in English, French, German, Spanish, Portuguese, Russian, Korean and Chinese. Tranquility and food that restores a share of your health each second don't show.
 
 ## Food and drink
 
@@ -196,6 +199,19 @@ On by default, under Rage Fury in the editor.
 *   **At full rage** it pulses and throws off sparks.
 *   **Spending rage** throws off sparks, and the bar drops back to red.
 *   **It shows exactly as far as your rage goes,** as the game itself fades it in. It works on any rage bar: yours, a druid's in Bear Form, your target's.
+
+## Bar Height
+
+![A mage's player frame with its health and mana bars growing to twice their height, the portrait ring growing with them, then shrinking back to the game's size and settling in between, the liquid flowing in the bars throughout](https://raw.githubusercontent.com/Jordanburch101/smooth-animated-bars/refs/heads/main/branding/gallery/tall.webp)
+
+_Mage: the health and mana bars from the game's height up to twice it, settling in between._
+
+Off to start with: each frame keeps the game's heights until you change them, with Health Bar Height and Power Bar Height on its page in the editor. It works on your player, target, focus, pet, target of target and party frames.
+
+*   **Drawn from the game's own art,** cut and stretched to fit. The portrait's ring grows once the bars would reach past it.
+*   **Your player, target and focus frames grow upward,** so your target's debuffs and cast bar below stay clear. With Buffs on Top, the target and focus grow downward instead. The pet, target of target and party frames grow downward, party members only as far as the gap between them.
+*   **Everything the game shows stays:** name, level, portrait, icons, the combat glow, incoming heals, shields, the mana a spell will cost, and the heal marker, Shield and Weakened Soul.
+*   **Back at the game's heights,** the game's own frame shows again.
 
 ## Proven compatibility
 

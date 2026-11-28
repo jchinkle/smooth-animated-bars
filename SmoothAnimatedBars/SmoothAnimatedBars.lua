@@ -49,6 +49,10 @@ local DEFAULTS = {
     plateDots    = false,
     -- The kill icon beside a nameplate whose mob the player's DoTs will finish, with plateDots
     plateKillIcon = true,
+    -- An enemy nameplate whose mob another player tagged shows the game's grey whatever colour is picked (Bars.TapDenied)
+    plateTapped  = true,
+    -- The same on the target's, focus's and targets of target's health, in grey of the addon's (the game's stays green)
+    targetTapped = true,
     -- Colours: "game" for the bar's own colour, or a theme key (Themes.lua)
     healthColor  = "game",
     powerColor   = "game",
@@ -85,6 +89,12 @@ local DEFAULTS = {
     sparkles  = true,
     ambient   = true,
     lightning = true,
+    -- How fast everything in the liquid moves, and how far its front's waves bulge and dip, in percent
+    animationSpeed = 100,
+    waveIntensity  = 100,
+    -- At most this many updates a second for a liquid that is moving (Liquid.SetFrameRate): 60 by default (seen in game
+    -- at 60: no difference to the eye, a fifth less cost in a fight at 100 fps); 150 is Unlimited, every frame
+    animationFps   = 60,
     -- The DoT marker on the target's health bar (Marker.lua), offered by the setup wizard
     dots        = false,
     dotKillIcon = true,
@@ -98,6 +108,22 @@ local DEFAULTS = {
     manaBuild   = true,
     -- The rage bar growing furious as it fills, and bursting when rage is spent (Bars.lua, Fury)
     rageFury    = true,
+    -- The unit frames' bar heights, the game's by default. Taller, a frame of ours is drawn in place
+    -- of the game's (TallFrames.lua), the art laid out again from slices of the game's atlas (Preview.SetFrameTall).
+    playerHealthHeight = 20,
+    playerPowerHeight  = 10,
+    targetHealthHeight = 20,
+    targetPowerHeight  = 10,
+    focusHealthHeight  = 20,
+    focusPowerHeight   = 10,
+    -- The pet's and the targets of target's (both targets of target share theirs), the game's 11 and 7.
+    petHealthHeight    = 11,
+    petPowerHeight     = 7,
+    totHealthHeight    = 11,
+    totPowerHeight     = 7,
+    -- The party members', the game's 10 and 7.
+    partyHealthHeight  = 10,
+    partyPowerHeight   = 7,
 }
 
 -- db is the settings in use: this character's own profile, or the account-wide one (Profiles below). root is
@@ -216,6 +242,8 @@ local SETTING_APPLY = {
     plateHealth = function() ApplyBars(false); ns.Marker.Apply() end,
     plateDots   = function() ns.Marker.Apply() end,
     plateKillIcon = function() ns.Marker.Apply() end,
+    plateTapped = function() ns.Bars.ApplyColors() end,
+    targetTapped = function() ns.Bars.ApplyColors() end,
     plateFriendly = function() ApplyBars(false) end,
     raidHealth  = function() ApplyBars(false) end,
     raidPower   = function() ApplyBars(false) end,
@@ -226,6 +254,12 @@ local SETTING_APPLY = {
     end,
 }
 for _, key in ipairs(BAR_KEYS) do SETTING_APPLY[key] = function() ApplyBars(true) end end
+-- The player's and target's bar heights: a frame of ours in place of the game's while they are not the game's.
+for _, key in ipairs({ "playerHealthHeight", "playerPowerHeight", "targetHealthHeight", "targetPowerHeight",
+                       "focusHealthHeight", "focusPowerHeight", "petHealthHeight", "petPowerHeight",
+                       "totHealthHeight", "totPowerHeight", "partyHealthHeight", "partyPowerHeight" }) do
+    SETTING_APPLY[key] = function() ns.TallFrames.Apply() end
+end
 -- The Personal Resource Display's heal markers are built once its bars have the liquid.
 for _, key in ipairs({ "prdHealth", "prdPower" }) do
     SETTING_APPLY[key] = function() ApplyBars(true); ns.HealMarker.Apply() end
@@ -237,8 +271,15 @@ for frame, keys in pairs(COLOR_KEYS) do
 end
 local EFFECTS = { "waves", "swirl", "bubbles", "sparkles", "ambient", "lightning" }
 Core.EFFECTS = EFFECTS
-local IS_EFFECT = {}
+-- The effects that are amounts, not on or off: percentages, with their slider's range.
+local EFFECT_LEVELS = {
+    { key = "animationSpeed", min = 25, max = 200 },
+    { key = "waveIntensity", min = 0, max = 200 },
+}
+Core.EFFECT_LEVELS = EFFECT_LEVELS
+local IS_EFFECT, LEVEL = {}, {}
 local function ApplyEffects()
+    ns.Liquid.SetFrameRate(db and db.animationFps)
     ns.Bars.ApplyOptions()
     ns.Marker.ApplyOptions()
     ns.HealMarker.ApplyOptions()
@@ -247,6 +288,19 @@ end
 for _, key in ipairs(EFFECTS) do
     IS_EFFECT[key] = true
     SETTING_APPLY[key] = ApplyEffects
+end
+for _, level in ipairs(EFFECT_LEVELS) do
+    IS_EFFECT[level.key], LEVEL[level.key] = true, level
+    SETTING_APPLY[level.key] = ApplyEffects
+end
+SETTING_APPLY.animationFps = function() ns.Liquid.SetFrameRate(db.animationFps) end
+
+-- An effect level as a factor (1 at 100%), kept in its range: a saved value from an older or edited file never drives
+-- the liquid out of it.
+function Core.EffectLevel(barKey, key)
+    local level = LEVEL[key]
+    local v = tonumber(Core.Effect(barKey, key)) or DEFAULTS[key]
+    return math.max(level.min, math.min(level.max, v)) / 100
 end
 
 -- Effects for one bar: each of a bar's (by its on/off setting's key, "playerHealth"...) can be set apart from the global
@@ -263,6 +317,7 @@ end
 function Core.OwnEffects(barKey)
     local own = {}
     for _, effect in ipairs(EFFECTS) do own[effect] = Core.Effect(barKey, effect) and true or false end
+    for _, level in ipairs(EFFECT_LEVELS) do own[level.key] = tonumber(Core.Effect(barKey, level.key)) end
     db.effects = db.effects or {}
     db.effects[barKey] = own
     ApplyEffects()
@@ -330,11 +385,49 @@ local function RulesetName()
     return "Normal"
 end
 
+-- A key a character without a surname was saved under: its one "Name - Realm" (or "Name - Ruleset") profile. Names are
+-- unique across Forever's region, so a single match is this character's; none or several, nil. Second, whether there
+-- is a "Name - " one, made while the realm read "" by versions before this one knew it for no answer.
+local function KnownKey(name)
+    local found
+    local function look(t)
+        for key in pairs(t) do
+            if type(key) == "string" and key ~= found and key:sub(1, #name + 3) == name .. " - "
+                and key:sub(#name + 4):match("%S") then
+                if found then return false end
+                found = key
+            end
+        end
+        return true
+    end
+    local stray = root.profiles[name .. " - "] ~= nil or root.ownSettings[name .. " - "] ~= nil
+    if not (look(root.profiles) and look(root.ownSettings)) then return nil, stray end
+    return found, stray
+end
+
 local function CharacterKey()
     local name, surname = UnitName("player")
     name = type(name) == "string" and name or "Unknown"
-    local realm = GetRealmName() or "Unknown"
-    if type(surname) ~= "string" or surname == "" then return name .. " - " .. realm end
+    -- Since client build 71037 GetRealmName gives "": no answer, never a realm.
+    local realm = GetRealmName()
+    if type(realm) ~= "string" or not realm:match("%S") then realm = nil end
+    if type(surname) ~= "string" or surname == "" then
+        -- "Name - Realm" while the realm reads and it has a profile there; else the one it has (made while the realm
+        -- did not read, kept if it reads again); else the realm's, or with none the ruleset's, as a surname's.
+        local key = realm and name .. " - " .. realm
+        if key and (root.profiles[key] ~= nil or root.ownSettings[key] ~= nil) then return key end
+        local known, stray = KnownKey(name)
+        if known then return known end
+        key = key or name .. " - " .. (RulesetName() or "Unknown")
+        if stray and root.profiles[key] == nil and root.ownSettings[key] == nil then
+            -- Settings made under "Name - " move to the key it will have from now on.
+            local old = name .. " - "
+            root.profiles[key], root.profiles[old] = root.profiles[old], nil
+            root.ownSettings[key], root.ownSettings[old] = root.ownSettings[old], nil
+        end
+        return key
+    end
+    realm = realm or "Unknown"
     local consts = Constants and Constants.CharacterNameSeparatorConsts
     local sep = consts and consts.CHARACTERNAME_SURNAME_SEPARATOR or " "
     return name .. sep .. surname .. " - " .. (RulesetName() or realm)
@@ -376,14 +469,20 @@ local function Clean(p)
     if p.mobClassColor ~= "game" and p.mobClassColor ~= "class" and p.mobClassColor ~= "own" then
         p.mobClassColor = "reaction"
     end
-    -- Bars' own effects: only known effects, true or false, and only bars with any.
+    -- Bars' own effects: only known effects, true or false, the levels a number in their range, and only bars with
+    -- any. (A review found the levels dropped here at every login and profile change, as they are not true or false.)
     if type(p.effects) ~= "table" then p.effects = {} end
     for bar, own in pairs(p.effects) do
         if type(bar) ~= "string" or type(own) ~= "table" then
             p.effects[bar] = nil
         else
             for k, v in pairs(own) do
-                if not IS_EFFECT[k] or type(v) ~= "boolean" then own[k] = nil end
+                local level = LEVEL[k]
+                if level then
+                    own[k] = type(v) == "number" and v == v and math.max(level.min, math.min(level.max, v)) or nil
+                elseif not IS_EFFECT[k] or type(v) ~= "boolean" then
+                    own[k] = nil
+                end
             end
             if not next(own) then p.effects[bar] = nil end
         end
@@ -509,6 +608,7 @@ local function LoadProfiles()
     SmoothAnimatedBarsDB = type(SmoothAnimatedBarsDB) == "table" and SmoothAnimatedBarsDB or {}
     root = SmoothAnimatedBarsDB
     Migrate()
+    root.tryFlags = nil -- /sab try's switches, a test before they became the defaults (1.14.2)
     if type(root.profiles) ~= "table" then root.profiles = {} end
     if type(root.ownSettings) ~= "table" then root.ownSettings = {} end
     profileKey = CharacterKey()
@@ -656,7 +756,7 @@ function Core.OpenEditor(section)
     return ns.Editor.Open(section)
 end
 
-events:SetScript("OnEvent", function(self, event, arg1, arg2)
+events:SetScript("OnEvent", ns.Timed("setup and settings: events", function(self, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON_NAME then return end
         LoadProfiles()
@@ -669,6 +769,7 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
     elseif event == "PLAYER_ENTERING_WORLD" then
         local isLogin, isReload = arg1, arg2
         Core.ready = true -- other addons' bars go live from here on (Bars.AddBar)
+        ns.Liquid.SetFrameRate(db.animationFps)
         ApplyBars(true)
         ns.Bars.ApplyColors() -- class and faction themes know the player now
         ns.Marker.Apply()
@@ -677,12 +778,13 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
         ns.Soul.Apply()
         ns.ManaRule.Apply()
         ns.Adaptors.Start() -- other unit frame addons' own bars, for those that do not hand them over (Adaptors/)
+        ns.TallFrames.Start() -- taller player and target bars, on a frame of ours (TallFrames.lua)
         -- The settings page's preview, once the bars are set up and before the settings panel can be open.
         ns.Options.BuildPreview()
         -- The setup wizard, once per account, a moment after the first login with the addon.
         if (isLogin or isReload) and not root.setupDone then C_Timer.After(2, ns.Wizard.OpenWhenReady) end
     end
-end)
+end))
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 
@@ -704,11 +806,14 @@ local HELP = {
     "/sab mana - the wait before your mana regenerates, and what it saw lately",
     "/sab self on | off - note what the game lets the addon read about DoTs and hits on you, saved for /reload; "
         .. "/sab self shows it (self clear: start afresh)",
-    "/sab perf [note] - what the liquid costs each frame, the unit frames (the display and party apart) and the "
-        .. "nameplates, and the costliest bars, saved for "
-        .. "tools/perf_report.py after /reload (perf reset: time afresh, perf clear: forget the saved ones)",
+    "/sab perf [note] - what the liquid costs each frame, the unit frames and the nameplates, then every part of the "
+        .. "addon over the next 10 seconds with the display's, the party's and the costliest bars, saved for "
+        .. "tools/perf_report.py after /reload (perf reset: time afresh, perf clear: forget the saved ones, perf calib: "
+        .. "what each widget call and the Lua cost in this client, for the tools)",
     "/sab party [note] - what the game lets the addon read about the party frames, saved for /reload "
         .. "(party clear: forget the saved ones)",
+    "/sab tall [health] [power] - a test: the player and target frames at other bar heights (the game's are 20 and 10; "
+        .. "34 and 14 by default), drawn from slices of the game's frame art; /sab tall off to close",
     "/sab raid [note] - the same for the raid-style frames (raid clear: forget the saved ones); /sab raid test "
         .. "[low | up | off] - a magenta block where their liquid would go, to see what the game draws over it",
 }
@@ -716,7 +821,7 @@ local HELP = {
 -- /sab perf keeps each report in the saved variables, which the client writes to disk on /reload or logout (addons
 -- cannot write files). tools/perf_report.py turns them into a text file.
 local PERF_LOG_MAX = 50
-local PERF_WORDS = { ["perf reset"] = true, ["perf clear"] = true }
+local PERF_WORDS = { ["perf reset"] = true, ["perf clear"] = true, ["perf calib"] = true }
 
 local function Where()
     local ok, zone = pcall(GetRealZoneText)
@@ -726,18 +831,242 @@ local function Where()
     return zone, kind
 end
 
+-- The game's own profiler's figure for the whole addon, ms a frame over its recent frames (C_AddOnProfiler, which
+-- profiler addons read): with every part timed below, what is left over is what no part's time holds (the garbage
+-- collector among it). nil where the client has none.
+local function ProfilerMs()
+    local metric = C_AddOnProfiler and C_AddOnProfiler.GetAddOnMetric and Enum and Enum.AddOnProfilerMetric
+        and Enum.AddOnProfilerMetric.RecentAverageTime
+    if not metric then return nil end
+    local ok, ms = pcall(C_AddOnProfiler.GetAddOnMetric, ADDON_NAME, metric)
+    if ok and type(ms) == "number" and not (issecretvalue and issecretvalue(ms)) then return ms end
+end
+
+-- /sab perf calib: what the client charges for the addon's Lua and for each kind of widget call, measured directly, so
+-- tools/harness/rig.py can turn the mock's counts into the game's time without guessing the split (fitted to /sab perf
+-- reports alone, Lua and widget calls could not be told apart). About a tenth of a second of work, on a texture of its
+-- own: 1 px, at most 0.002 alpha, so nothing shows.
+Core.CALIB_N = 4000      -- calls of each method
+Core.CALIB_LUA_REPS = 400 -- passes of CalibLua
+
+-- Plain Lua of the liquid's kind (its springs, Liquid:Simulate's loop): tools/harness/rig.py counts its instructions
+-- exactly in the mock, the game times it.
+function Core.CalibLua(pos, vel, n, reps)
+    local k, d, c, s, limit = 300, 6, 2000, 1 / 120, 8
+    for _ = 1, reps do
+        local q = pos[1]
+        local qa = q
+        for i = 1, n do
+            local qb = i < n and pos[i + 1] or q
+            local v = vel[i] + (-k * q - d * vel[i] + c * (qa + qb - 2 * q)) * s
+            local p = pos[i] + v * s
+            if p > limit then
+                p, v = limit, 0
+            elseif p < -limit then
+                p, v = -limit, 0
+            end
+            pos[i], vel[i] = p, v
+            qa, q = q, qb
+        end
+    end
+end
+
+function Core.CalibInput()
+    local pos, vel = {}, {}
+    for i = 1, 15 do pos[i], vel[i] = math.sin(i) * 3, 0 end
+    return pos, vel, 15
+end
+
+local CALIB_LOG_MAX = 10
+
+function Core.Calibrate()
+    local clock = debugprofilestop
+    if not clock then return { "The client has no timer (debugprofilestop) to measure with." } end
+    local N = Core.CALIB_N
+    local f = Core.calibFrame
+    if not f then
+        f = CreateFrame("Frame", nil, UIParent)
+        f:SetSize(1, 1)
+        f:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 0)
+        f.tex = f:CreateTexture(nil, "BACKGROUND")
+        f.tex:SetColorTexture(1, 1, 1, 1)
+        f.tex:SetSize(1, 1)
+        f.tex:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, 0)
+        f.tex:SetAlpha(0.001)
+        f.bar = CreateFrame("StatusBar", nil, f)
+        f.bar:SetSize(1, 1)
+        f.bar:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, 0)
+        f.bar:SetMinMaxValues(0, 1)
+        Core.calibFrame = f
+    end
+    f:Show()
+    local t, bar = f.tex, f.bar
+    local A, B = 0.001, 0.002
+    local half = N / 2
+    -- Each loop makes two calls a pass with the values alternating, so the client cannot skip one as unchanged.
+    -- "loop" is the same loop round a C function that does next to nothing (rawequal): the Lua around each call.
+    local tests = {
+        { "loop", function() for _ = 1, half do rawequal(t, A); rawequal(t, B) end end },
+        { "SetAlpha", function() for _ = 1, half do t:SetAlpha(A); t:SetAlpha(B) end end },
+        -- The same through the method kept in a local: whether skipping the widget's metatable lookup saves enough to
+        -- keep methods in locals in the liquid's loops (the rig cannot tell: it is the same instructions).
+        { "SetAlpha kept", function()
+            local SetAlpha = t.SetAlpha
+            for _ = 1, half do SetAlpha(t, A); SetAlpha(t, B) end
+        end },
+        { "SetVertexColor", function() for _ = 1, half do t:SetVertexColor(1, 1, 1, A); t:SetVertexColor(0.9, 1, 1, B) end end },
+        { "SetTexCoord", function() for _ = 1, half do t:SetTexCoord(0, 1, 0, 1); t:SetTexCoord(0.1, 0.9, 0, 1) end end },
+        { "SetWidth", function() for _ = 1, half do t:SetWidth(1); t:SetWidth(1.5) end end },
+        { "SetSize", function() for _ = 1, half do t:SetSize(1, 1); t:SetSize(1.5, 1.5) end end },
+        { "SetPoint", function()
+            for _ = 1, half do
+                t:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, 0); t:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0.5, 0)
+            end
+        end },
+        { "IsShown", function() for _ = 1, half do t:IsShown(); t:IsShown() end end },
+        { "GetWidth", function() for _ = 1, half do t:GetWidth(); t:GetWidth() end end },
+        { "IsVisible", function() for _ = 1, half do f:IsVisible(); f:IsVisible() end end },
+        { "SetValue", function() for _ = 1, half do bar:SetValue(0.25); bar:SetValue(0.75) end end },
+    }
+    local result = { n = N, us = {} }
+    for _, test in ipairs(tests) do
+        test[2]() -- once to warm up
+        local t0 = clock()
+        test[2]()
+        result.us[test[1]] = (clock() - t0) * 1000 / N
+    end
+    local pos, vel, n = Core.CalibInput()
+    Core.CalibLua(pos, vel, n, 10)
+    pos, vel, n = Core.CalibInput()
+    local t0 = clock()
+    Core.CalibLua(pos, vel, n, Core.CALIB_LUA_REPS)
+    result.luaMs, result.luaReps = clock() - t0, Core.CALIB_LUA_REPS
+    t:SetAlpha(0)
+    f:Hide()
+    result.when = date and date("%Y-%m-%d %H:%M:%S") or nil
+    result.fps = GetFramerate and GetFramerate() or nil
+    result.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version") or nil
+    root.perfCalib = root.perfCalib or {}
+    table.insert(root.perfCalib, result)
+    while #root.perfCalib > CALIB_LOG_MAX do table.remove(root.perfCalib, 1) end
+    local loop = result.us.loop
+    local out = { string.format("Each call, microseconds (the loop round it, %.3f, taken off):", loop) }
+    for _, test in ipairs(tests) do
+        if test[1] ~= "loop" then
+            out[#out + 1] = string.format("  %s: %.3f", test[1], result.us[test[1]] - loop)
+        end
+    end
+    out[#out + 1] = string.format("Lua: %.2f ms for %d passes of the liquid's springs.", result.luaMs, result.luaReps)
+    out[#out + 1] = "Saved: /reload writes it to disk for tools/harness/rig.py."
+    return out
+end
+
+-- Every part's time (each update, event handler and ticker, wrapped by ns.Timed in its file) over the PARTS_SECONDS
+-- after /sab perf, printed then and kept on that report in the saved log: /sab perf's own numbers are the liquid's
+-- alone, about half of what the game's profiler counted for the addon (seen in game).
+local PARTS_SECONDS = 10
+local partsFrame
+
+-- One of the game profiler's figures for the addon by its metric's name (Enum.AddOnProfilerMetric), or nil where the
+-- client has no such metric: the frames over 5 and 10 ms are counted over the timing, to set beside the slowest frame.
+function Core.ProfilerMetric(name)
+    local metric = C_AddOnProfiler and C_AddOnProfiler.GetAddOnMetric and Enum and Enum.AddOnProfilerMetric
+        and Enum.AddOnProfilerMetric[name]
+    if not metric then return nil end
+    local ok, v = pcall(C_AddOnProfiler.GetAddOnMetric, ADDON_NAME, metric)
+    if ok and type(v) == "number" and not (issecretvalue and issecretvalue(v)) then return v end
+end
+
+local SPIKE_METRICS = { "CountTimeOver5Ms", "CountTimeOver10Ms" }
+
+local function PartsReport(entry)
+    local T = ns.Timing
+    if not T or T.on then return end
+    T.ms, T.calls, T.frames, T.on = {}, {}, 0, true
+    partsFrame = partsFrame or CreateFrame("Frame")
+    -- The slowest frame's parts: each frame, what every part took since the last (only while timing, so the tables
+    -- made here cost nothing otherwise). A spike the game's profiler counts but no part shows is outside them: the
+    -- garbage collector, most likely.
+    local last, slowest = {}, { ms = 0 }
+    local spikesFrom = {}
+    for _, name in ipairs(SPIKE_METRICS) do spikesFrom[name] = Core.ProfilerMetric(name) end
+    partsFrame:SetScript("OnUpdate", function()
+        T.frames = T.frames + 1
+        local frameMs = 0
+        for part, ms in pairs(T.ms) do
+            if not part:find(" > ", 1, true) then frameMs = frameMs + ms - (last[part] or 0) end
+        end
+        if frameMs > slowest.ms then
+            slowest = { ms = frameMs, parts = {} }
+            for part, ms in pairs(T.ms) do
+                local d = ms - (last[part] or 0)
+                if d >= 0.01 then slowest.parts[#slowest.parts + 1] = { part = part, ms = d } end
+            end
+        end
+        for part, ms in pairs(T.ms) do last[part] = ms end
+    end)
+    Core.Print("Timing every part for " .. PARTS_SECONDS .. " seconds...")
+    C_Timer.After(PARTS_SECONDS, function()
+        T.on = false
+        partsFrame:SetScript("OnUpdate", nil)
+        local frames = math.max(1, T.frames)
+        local list, total = {}, 0
+        for part, ms in pairs(T.ms) do
+            list[#list + 1] = { part = part, ms = ms / frames, calls = T.calls[part] or 0 }
+            -- A step inside a part ("bars > feed values", Bars.TimeStep) is already in that part's time.
+            if not part:find(" > ", 1, true) then total = total + ms / frames end
+        end
+        table.sort(list, function(a, b) return a.ms > b.ms end)
+        Core.Print(string.format("Every part over %d s (%d frames, %d fps): %.3f ms a frame in all", PARTS_SECONDS,
+            frames, frames / PARTS_SECONDS + 0.5, total))
+        for _, p in ipairs(list) do
+            Core.Print(string.format("  %s: %.3f ms a frame (%d calls)", p.part, p.ms, p.calls))
+        end
+        -- Each bar is timed only meanwhile (Bars.lua, OnUpdate), so its lines come now, over these seconds.
+        for _, line in ipairs(ns.Bars.PerfDetail()) do Core.Print(line) end
+        table.sort(slowest.parts or {}, function(a, b) return a.ms > b.ms end)
+        local said = {}
+        for i = 1, math.min(5, #(slowest.parts or {})) do
+            local p = slowest.parts[i]
+            said[#said + 1] = string.format("%s %.2f", p.part, p.ms)
+        end
+        Core.Print(string.format("Slowest frame: %.2f ms in our parts (%s)", slowest.ms, table.concat(said, ", ")))
+        local spikes = {}
+        for _, name in ipairs(SPIKE_METRICS) do
+            local now = Core.ProfilerMetric(name)
+            if now and spikesFrom[name] then spikes[name] = now - spikesFrom[name] end
+        end
+        if spikes.CountTimeOver5Ms then
+            Core.Print(string.format("The game's profiler meanwhile: %d frames over 5 ms, %d over 10 ms",
+                spikes.CountTimeOver5Ms, spikes.CountTimeOver10Ms or 0))
+        end
+        local profiler = ProfilerMs()
+        if profiler then
+            Core.Print(string.format("The game's profiler for the whole addon: %.3f ms a frame", profiler))
+        end
+        if entry then
+            entry.parts, entry.partsMs, entry.partsFrames, entry.profilerMs = list, total, frames, profiler
+            entry.slowest = slowest.parts and slowest or nil
+            entry.spikes = next(spikes) and spikes or nil
+            local snap = ns.Bars.PerfSnapshot()
+            if snap then entry.seconds = snap.seconds end -- the seconds timed, each bar's among them
+            Core.Print("Kept with the saved report: /reload writes it to disk.")
+        end
+    end)
+end
+
 local function SavePerf(note)
     local snap = ns.Bars.PerfSnapshot()
-    if not snap then return false end
+    if not snap then return nil end
     snap.when = date and date("%Y-%m-%d %H:%M:%S") or nil
     snap.zone, snap.instance = Where()
     snap.combat = InCombatLockdown() and true or false
     snap.note = note
-    snap.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version") or nil
+    snap.version =C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version") or nil
     root.perfLog = root.perfLog or {}
     table.insert(root.perfLog, snap)
     while #root.perfLog > PERF_LOG_MAX do table.remove(root.perfLog, 1) end
-    return true
+    return snap
 end
 
 -- /sab party: the same, its lines kept for reading after /reload, while the party frames have no liquid yet.
@@ -820,10 +1149,12 @@ SlashCmdList.SMOOTHANIMATEDBARS = function(input)
     elseif cmd == "perf" or cmd:match("^perf ") and not PERF_WORDS[cmd] then
         for _, line in ipairs(ns.Bars.Perf()) do Core.Print(line) end
         local note = strtrim(input or ""):match("^%S+%s+(.+)$") -- /sab perf <note>: what was going on
-        if SavePerf(note) then
+        local entry = SavePerf(note)
+        if entry then
             Core.Print("Saved (" .. #root.perfLog .. " in the log). /reload writes it to disk; then run "
                 .. "tools/perf_report.py for a text file.")
         end
+        PartsReport(entry)
     elseif cmd == "party clear" then
         root.partyProbe = nil
         Core.Print("Saved party reports cleared.")
@@ -841,6 +1172,21 @@ SlashCmdList.SMOOTHANIMATEDBARS = function(input)
             Core.Print(string.format("Magenta blocks on %d raid-style health bars, %s. Whatever shows over the magenta "
                 .. "draws over the liquid there. /sab raid test off to hide them.", n, RAID_TEST_SAYS[mode]))
         end
+    elseif cmd == "tall" or cmd:match("^tall ") then
+        local health, power = cmd:match("^tall%s+(%d+)%s*(%d*)$")
+        if cmd == "tall off" then
+            health = nil
+        elseif cmd == "tall" then
+            health, power = 34, 14
+        elseif not health then
+            Core.Print("/sab tall [health] [power]: bar heights, e.g. /sab tall 34 14; /sab tall off to close.")
+            return
+        end
+        if health then
+            health = math.min(60, math.max(20, tonumber(health)))
+            power = math.min(40, math.max(10, tonumber(power) or 10))
+        end
+        for _, line in ipairs(ns.Preview.TallTest(health, power)) do Core.Print(line) end
     elseif cmd == "raid clear" then
         root.raidProbe = nil
         Core.Print("Saved raid reports cleared.")
@@ -855,6 +1201,8 @@ SlashCmdList.SMOOTHANIMATEDBARS = function(input)
     elseif cmd == "perf clear" then
         root.perfLog = nil
         Core.Print("Saved timings cleared.")
+    elseif cmd == "perf calib" then
+        for _, line in ipairs(Core.Calibrate()) do Core.Print(line) end
     else
         for _, line in ipairs(HELP) do Core.Print(line) end
     end

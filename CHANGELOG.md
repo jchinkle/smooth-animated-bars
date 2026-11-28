@@ -4,7 +4,7 @@ Player-facing notes for each release. Write for players: what they can now
 do or see, and what was broken and now works. Leave out internal changes.
 Sections are `### New` and `### Fixed`; skip one that would be empty.
 
-## 1.13.0
+## 1.15.0
 
 ### New
 - **Breath bar**: the bar the game shows while you hold your breath under
@@ -20,12 +20,105 @@ Sections are `### New` and `### Fixed`; skip one that would be empty.
   out, drops gather under its front and fall away. Turn it, or the drips,
   off under Breath and Fatigue in the editor.
 
-## 1.12.1
+## 1.14.3
 
 ### Fixed
+- With Bar Height and Status Text on Both, the percentage and value were
+  drawn over each other in the middle of the bar.
+
+## 1.14.2
+
+### New
+- **Animation Frame Rate** (Effects tab): how often a moving liquid redraws.
+  60 by default, saving CPU at high frame rates; Unlimited as before.
+
+### Fixed
+- The bars use much less CPU and look the same: under half as much in
+  combat, with no more odd slow frames.
+- A mob tagged by another player now shows grey health, as the game's bars
+  do. Switch: Grey When Tagged by Others (Nameplates, Target).
+- Garrote and Rake no longer drop off the DoT Marker when a white swing
+  misses.
+- Rip, Rupture, Garrote and Rake recast as the old one runs out stay on the
+  DoT Marker.
+- Immolation Trap shows on the DoT Marker in combat.
+- Lacerate keeps its stacks, and a hunter's pet's Scorpid Poison shows.
+- The DoT Marker learns DoT damage more often, and relearns high-rank DoTs
+  misread over 999.
+
+## 1.14.1
+
+### Fixed
+- With the DoT Marker on, text another addon puts on the target's health bar
+  (such as Health Bar Text Forever's) was hidden under the liquid.
+- With Bar Height, text another addon puts on your frames' bars (such as
+  Health Bar Text Forever's) disappeared, and the game's own text could show
+  in its place.
+- With Bar Height and Game Colour (the default), the bars could show grey
+  instead of the game's colours.
+
+## 1.14.0
+
+### New
+- **Bar Height**: the health and power bars of your player, target, focus,
+  pet, target of target and party frames can be made taller, with a slider for
+  each on that frame's page in the editor. A taller frame is drawn from the
+  game's own frame art. The player, target and focus frames grow upward, so the
+  debuffs and cast bar below them stay clear (with Buffs on Top, the target and
+  focus grow downward instead); the pet, target of target and party members
+  grow downward, the party members only as far as the gap between them.
+  Taller frames keep what the game shows on its bars: incoming heals,
+  shields and heal absorbs, the mana a cast will cost, the heal marker
+  (on party members too), the Shield, Weakened Soul and your combo points.
+- **Other healers' heals in their own colours**: a heal another priest or
+  paladin is casting on you or your group now shows in the Holy look, and a
+  druid's or shaman's in Nature's spring green, instead of always the silvery
+  teal. When healers of both kinds heal the same player, it stays teal.
+- **Animation Speed and Wave Intensity**: two sliders on the editor's
+  Effects tab. Speed makes everything in the liquid move slower or faster,
+  from 25% to 200%; the bar still follows your health at the game's pace.
+  Wave Intensity sets how far the liquid's front bulges and ripples, from a
+  flat front at 0% to twice as dramatic at 200%. A bar with its own effects
+  has its own sliders too.
+
+### Fixed
+- Heals of 1,000 or more (Holy Light rank 8 and up, the top ranks of
+  Greater Heal, Healing Touch and Healing Wave, the biggest bandages, food and
+  drink) now show on the heal marker, in every client language. Amounts with
+  a thousands separator went unread or read short.
+- Your own raid-style frame could turn black until a reload.
+
+## 1.13.0
+
+### New
+- **Heal marker on party and raid frames**: your heals over time,
+  bandages and the heals you are casting on a party or raid member now show
+  ahead of their health, as they do on yours, on the party frames and on
+  raid-style frames alike. It follows the Heal Marker setting and shows
+  while their health has the liquid.
+- **Heal marker in every language**: your heals, bandages, food and drink
+  now show on French, German, Spanish, Portuguese, Russian, Korean and
+  Chinese clients too.
+- **Other players' heals on the heal marker**: a heal another player is
+  casting on you, a party member or a raid member now shows as a silvery
+  teal liquid after your own heals, sized by the game's own prediction.
+  While the heal marker shows, it takes the place of the game's flat heal
+  prediction bars.
+
+### Fixed
+- Greater Heal and Prayer of Healing now show on the heal marker while you
+  cast them.
+- Food whose buff says "If you eat for 10 seconds" now builds up to its buff
+  like other food.
 - An addon's debuff timer bars, drawn in the game's own aura buttons, no
   longer give an error in chat. The game keeps those bars to itself, so they
   stay as the game draws them.
+- With Better Blizzard Plates, a nameplate's name no longer shows twice. The
+  name drawn over the liquid now takes that addon's colour, size and hiding,
+  and is left to it when it raises the name above everything.
+- A character without a surname that has its own settings no longer
+  switches to the account-wide settings after the game's November 2026
+  patch, which stopped telling addons the realm.
 
 ## 1.12.0
 

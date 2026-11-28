@@ -154,6 +154,52 @@ check(lua.eval("""(function()
         and short:SliceAt(8, 15) == 5 and tall:SliceAt(8, 8) == 15
 end)()"""), "fronts of different slice counts are matched by where the slice sits, without an error (a seam or a fury "
       "along a liquid of another count)")
+# The layers' caps and the tips are anchored once (Liquid.lua, AnchorCaps, LayoutTips) rather than placed each update:
+# laid out by the client, each shown cap must still run from the layer's body to its slice's end, and each tip sit on it.
+caps, tips, bad = lua.eval("""(function()
+    local L, theme = __ns.Liquid, __ns.Themes.Get("fire")
+    local caps, tips, bad = 0, 0, {}
+    for _, mirror in ipairs({ false, true }) do
+        local liq = L.New(UIParent, 100, 20, theme, __ns.Core.db)
+        liq:SetMirror(mirror)
+        liq:Splash(1, 50, 60)
+        local W = UIParent.w
+        for frame = 1, 40 do
+            if frame == 20 then liq:SetSize(100, 24) end
+            liq:Update(1 / 60, 60)
+            local rowH = liq.rowH
+            for _, layer in ipairs(liq.layers) do
+                for i, cap in ipairs(layer.caps) do
+                    if cap.shown then
+                        caps = caps + 1
+                        local l, t, w, h = cap:Rect()
+                        local lo, hi = liq.back, liq.ends[i]
+                        if mirror then lo, hi = W - liq.ends[i], W - liq.back end
+                        if math.abs(l - lo) > 1e-6 or math.abs(l + w - hi) > 1e-6 or math.abs(t - (i - 1) * rowH) > 1e-6
+                            or math.abs(h - rowH) > 1e-6 then
+                            bad[#bad + 1] = string.format("cap %d %s: %.3f..%.3f, want %.3f..%.3f", i, tostring(mirror), l, l + w, lo, hi)
+                        end
+                    end
+                end
+            end
+            for i, tip in ipairs(liq.tips) do
+                if tip.shown then
+                    tips = tips + 1
+                    local l, _, w = tip:Rect()
+                    local core = liq.ends[i] - 0.5 - 0.7 * 6 -- edgeCore across the 6 px line, half a pixel inside the end
+                    local want = mirror and (W - core - w) or core
+                    if math.abs(l - want) > 1e-6 then
+                        bad[#bad + 1] = string.format("tip %d %s at %.3f, want %.3f", i, tostring(mirror), l, want)
+                    end
+                end
+            end
+        end
+    end
+    return caps, tips, table.concat(bad, "; ", 1, math.min(#bad, 4))
+end)()""")
+check(caps > 500 and tips > 200 and not bad,
+      f"each cap runs from its layer's body to its slice's end and each tip sits on it, either way round and after a "
+      f"resize ({caps} caps, {tips} tips) {bad or ''}")
 loss = "PlayerFrame.healthbar.AnimatedLossBar"
 check(lua.eval(f"{loss}.fill.alpha") == 0, "the game's red health-loss bar is hidden with the fill")
 lua.execute(f"{loss}:Show(); {loss}:SetValue(__secret()); {loss}.fill:SetAlpha(1)")
@@ -295,6 +341,58 @@ lua.execute("""SlashCmdList.SMOOTHANIMATEDBARS('raid clear')
 check(lua.eval("SmoothAnimatedBarsDB.raidProbe") is None, "/sab raid clear forgets them")
 check(not any("Error in" in m for m in chat(lua)), "no errors")
 
+# What the liquid costs: widget calls a frame for the player's and target's four bars in a fight, every change stirring
+# them so they never rest (tools/harness/bench.py measures it fully). In this session about 1860 before the calls were
+# cut (1.14.1), 860 after.
+cost = session("{ setupDone = true, heals = false, manaBuild = false, rageFury = false, prdHealth = false, "
+               "prdPower = false, partyHealth = false, partyPower = false }")
+cost.execute("__target = { guid = 'Creature-0-1-2-3-299-0001', name = 'Defias Pillager' }; __fire('PLAYER_TARGET_CHANGED')")
+run(cost, 1)
+cost.execute("""
+    __calls = 0
+    local R = getmetatable(UIParent)
+    for k, fn in pairs(R) do
+        if type(fn) == 'function' and k ~= '__index' then
+            R[k] = function(...) __calls = __calls + 1; return fn(...) end
+        end
+    end""")
+for _ in range(20):
+    cost.execute("__fire('UNIT_HEALTH', 'player'); __fire('UNIT_POWER_UPDATE', 'player', 'RAGE'); "
+                 "__fire('UNIT_HEALTH', 'target'); __fire('UNIT_POWER_UPDATE', 'target', 'MANA')")
+    run(cost, 0.1)
+per_frame = cost.eval("__calls") / 120
+check(per_frame < 1100, f"player and target in a fight make few widget calls a frame ({per_frame:.0f}, under 1100)")
+# A hidden frame's bars sleep, not asked every frame whether they show, and wake the moment the game shows the frame
+# (the OnShow of our hidden bar on it, Bars.Sleep).
+cost.execute("TargetFrame:Hide()")
+run(cost, 0.1)
+asleep = cost.eval("__ns.Bars.stateOf[TargetFrame.healthbar].asleep == true")
+cost.execute("TargetFrame:Show()")
+woken = cost.eval("__ns.Bars.stateOf[TargetFrame.healthbar].asleep == nil")
+run(cost, 0.05)
+check(asleep and woken and cost.eval("__ns.Bars.stateOf[TargetFrame.healthbar].sight") == "shown",
+      "a hidden frame's bar sleeps, and wakes when the game shows the frame again")
+# Animation Frame Rate: a moving liquid updated every frame at Unlimited, every other frame at 60 when the game runs at
+# 120 (Liquid:Due), the bar's place still the client's every frame.
+def updates(fps_setting):
+    cost.execute(f"__settings.animationFps:SetValue({fps_setting})")
+    cost.execute("""__updates = 0
+        local liquid = __ns.Bars.Liquid(PlayerFrame.healthbar)
+        local update = __ns.Liquid.Update
+        liquid.Update = function(self, ...) __updates = __updates + 1; return update(self, ...) end""")
+    step = cost.globals().__step
+    for i in range(120):
+        if i % 6 == 0:
+            cost.execute("__fire('UNIT_HEALTH', 'player')")
+        step(1 / 120)
+    cost.execute("__ns.Bars.Liquid(PlayerFrame.healthbar).Update = nil")
+    return cost.eval("__updates")
+unlimited, capped, low = updates(150), updates(60), updates(30)
+check(unlimited == 120 and 55 <= capped <= 62 and 27 <= low <= 32,
+      f"Animation Frame Rate: a moving liquid every frame at Unlimited ({unlimited} of 120), about 60 a second at 60 "
+      f"({capped}), 30 at 30 ({low})")
+cost.execute("__settings.animationFps:SetValue(150)")
+
 print("== settings")
 OPTION_KEYS = ["playerHealth", "healthColor", "playerPower", "powerColor", "targetHealth", "targetHealthColor",
                "targetPower", "targetPowerColor", "mobClassColor", "petHealth", "petHealthColor", "petPower",
@@ -302,9 +400,12 @@ OPTION_KEYS = ["playerHealth", "healthColor", "playerPower", "powerColor", "targ
                "totHealthColor", "totPower", "totPowerColor", "partyHealth", "partyHealthColor", "partyPower",
                "partyPowerColor", "raidHealth", "raidHealthColor", "raidPower", "raidPowerColor", "prdHealth",
                "prdHealthColor", "prdPower", "prdPowerColor", "plateHealth", "plateHealthColor", "plateFriendly",
-               "plateFriendlyColor", "plateDots", "plateKillIcon", "breath", "breathColor", "breathBubbles",
+               "plateFriendlyColor", "plateTapped", "targetTapped", "plateDots", "plateKillIcon", "breath", "breathColor", "breathBubbles",
                "fatigue", "fatigueColor", "fatigueDrips", "waves", "swirl", "bubbles", "sparkles", "ambient",
-               "lightning", "dots", "dotKillIcon", "heals", "shield", "weakenedSoul", "manaBuild", "rageFury", "externalBars", "externalColors"]
+               "lightning", "animationSpeed", "waveIntensity", "animationFps", "dots", "dotKillIcon", "heals", "shield", "weakenedSoul", "manaBuild", "rageFury", "externalBars", "externalColors",
+               "playerHealthHeight", "playerPowerHeight", "targetHealthHeight", "targetPowerHeight",
+               "focusHealthHeight", "focusPowerHeight", "petHealthHeight", "petPowerHeight", "totHealthHeight",
+               "totPowerHeight", "partyHealthHeight", "partyPowerHeight"]
 keys = list(lua.eval("__ns.Editor.Keys()").values())
 check(sorted(keys) == sorted(OPTION_KEYS), f"the editor has a control for every setting ({sorted(set(keys) ^ set(OPTION_KEYS))})")
 check(not lua.eval("__sharedListTainted"), "nothing added to the game's shared settings list (Forever: Social blocked)")
@@ -406,6 +507,18 @@ check(lua.eval(HEALER + ".clip.shown") and lua.eval(HEALER + ".liquids[1].pool.s
 run(lua, 2.5)
 check(lua.eval(HEALER + ".liquids[2].pool.shown") and lua.eval(HEALER + ".liquids[2].themeKey") == "bandage",
       "then a bandage's green joins it")
+PARTY_HEALER = ED + ".examples.party.members[1].healer"
+check(lua.eval(PARTY_HEALER + ".clip.shown") and lua.eval(PARTY_HEALER + ".liquids[1].themeKey") == "holy",
+      "and on the party's examples too, a little behind (they play slower while the frames are edited)")
+RAID_HEALER = ED + ".examples.raid.members[1].healer"
+check(not lua.eval(RAID_HEALER + ".clip.shown"), "but not on the raid's, whose health is off to start with")
+lua.execute("__settings.raidHealth:SetValue(true)")
+run(lua, 2.5)
+check(lua.eval(RAID_HEALER + ".clip.shown"), "and on theirs once Raid Frames Health is on")
+check(lua.eval(f"{RAID_HEALER}.clip.points.TOPLEFT.y == 0 and {RAID_HEALER}.clip.points.BOTTOMRIGHT.y == 0")
+      and lua.eval(f"{PARTY_HEALER}.clip.points.TOPLEFT.y > 0"),
+      "cut at the raid example's bar edges, as its liquid is (the frames touch); the party's has room for its motes")
+lua.execute("__settings.raidHealth:SetValue(false)")
 lua.execute("__settings.heals:SetValue(false)")
 run(lua, 0.3)
 check(not lua.eval(HEALER + ".clip.shown"), "and none with the heal marker off")
@@ -467,8 +580,18 @@ check(lua.eval(ED + ".examples.prd.health.state.spot.flat")
 lua.execute(f"__click({ED}.tabs.effects); __click(__page().rows.bubbles.check)")
 check(lua.eval("__ns.Editor.State().tab") == "effects" and lua.eval("__ns.Core.db.bubbles") is False,
       "the Effects tab: the global effects, a box turns one off")
+check(lua.eval("__page().sliders.animationSpeed.value.text") == "100%"
+      and lua.eval("__page().sliders.waveIntensity.value.text") == "100%",
+      "and Animation Speed and Wave Intensity sliders, at 100%")
+# Through the slider itself, as a drag would: a value between steps lands on one.
+lua.execute("__page().sliders.animationSpeed.slider:SetValue(148.7)")
+check(lua.eval("__ns.Core.db.animationSpeed") == 150
+      and lua.eval("__ns.Bars.Liquid(PlayerFrame.healthbar).opts.speed") == 1.5
+      and lua.eval("__page().sliders.animationSpeed.value.text") == "150%",
+      "dragging a slider sets every bar's speed, in steps of 5%")
 lua.execute(f"__click({ED}.defaults)")
-check(lua.eval("__ns.Core.db.bubbles") is True, "Defaults puts the tab back")
+check(lua.eval("__ns.Core.db.bubbles") is True and lua.eval("__ns.Core.db.animationSpeed") == 100,
+      "Defaults puts the tab back")
 lua.execute(f"__click({ED}.tabs.frames)")
 check(lua.eval("__ns.Editor.State().section") == "prd", "Frames goes back to the frame last edited")
 lua.execute(f"__click({ED}.hots.player); __click(__card(1).header); __click(__card(1).tabs.effects)")
@@ -476,10 +599,23 @@ FX = "__card({}).effects"
 check(lua.eval(FX.format(1) + ".shown") and lua.eval(FX.format(1) + ".global.checked")
       and not lua.eval(FX.format(1) + ".fx.bubbles:IsEnabled()"),
       "Health's Effects tab: Use the global effects, the six greyed out")
+check(not lua.eval(f"{FX.format(1)}.levels[1].slider:IsSliderEnabled()"), "and its sliders too")
+lua.execute("__settings.waveIntensity:SetValue(120)")
 lua.execute(f"__click({FX.format(1)}.global)")
+lua.execute("__settings.waveIntensity:SetValue(100)")
 check(not lua.eval(FX.format(1) + ".global.checked") and lua.eval(FX.format(1) + ".fx.bubbles:IsEnabled()")
       and lua.eval("__ns.Core.db.effects.playerHealth.bubbles") is True,
       "unticked, the bar has its own, starting from the global ones")
+check(lua.eval(f"#{FX.format(1)}.levels") == 2 and lua.eval(f"{FX.format(1)}.levels[1].slider:IsSliderEnabled()")
+      and lua.eval("__ns.Core.db.effects.playerHealth.waveIntensity") == 120
+      and lua.eval("__ns.Bars.Liquid(PlayerFrame.healthbar).opts.intensity") == 1.2,
+      "its own Animation Speed and Wave Intensity sliders, usable, starting from the global ones (120% kept)")
+lua.execute(f"{FX.format(1)}.levels[2].slider:SetValue(150)")
+check(lua.eval("__ns.Bars.Liquid(PlayerFrame.healthbar).opts.intensity") == 1.5
+      and lua.eval("__ns.Bars.Liquid(PlayerFrame.manabar).opts.intensity") == 1
+      and "wave intensity 150%" in lua.eval("__card(1).summary.text"),
+      "Wave Intensity 150% on your health bar alone, and its card says so")
+lua.execute(f"{FX.format(1)}.levels[2].Set(100)")
 lua.execute(f"__click({FX.format(1)}.fx.bubbles)")
 check(lua.eval("__ns.Core.db.effects.playerHealth.bubbles") is False
       and lua.eval("__ns.Bars.Liquid(PlayerFrame.healthbar).opts.bubbles") is False
@@ -553,9 +689,11 @@ check(lua.eval(ED + ".hots.breath.off"), "both off: the example dimmed")
 lua.execute("__click(__card(1).check); __click(__card(2).check); __click(__card(1).header)")
 check(lua.eval(BX + ".showing") == "breath", "and the Breath Bar's card turns it back to breath")
 lua.execute(f"__click({ED}.hots.plates)")
-check(not lua.eval("__page().rows.plateDots.shown"), "Nameplates: Your DoTs on Nameplates hidden while they are off")
+check(not lua.eval("__page().rows.plateDots.shown") and not lua.eval("__page().rows.plateTapped.shown"),
+      "Nameplates: Your DoTs on Nameplates and Grey When Tagged by Others hidden while they are off")
 lua.execute("__click(__card(1).check)")
 check(lua.eval("__ns.Core.db.plateHealth") and lua.eval("__page().rows.plateDots.shown")
+      and lua.eval("__page().rows.plateTapped.shown")
       and not lua.eval("__page().rows.plateKillIcon.shown"), "and shown once on, its kill icon once the DoTs are")
 lua.execute("__click(__card(1).check); __card(1).colour.tiles.frost.scripts.OnEnter(); __click(" + ED + ".close)")
 check(not lua.eval("SmoothAnimatedBarsEditor.shown") and lua.eval("__ns.Core.db.plateHealthColor") == "same",
@@ -761,18 +899,54 @@ sf.execute("__units.targettarget = { reaction = 5 }; __fire('UNIT_TARGET', 'targ
 run(sf, 0.3)
 r, g, b = sf.eval("__tint(TargetFrameToT.HealthBar)")
 check(g > 0.7 and r < 0.5, f"the target changing its target recolours it: a friendly mob ({r:.2f}, {g:.2f}, {b:.2f})")
+
+
+def focus_grey():
+    r, g, b = sf.eval("__tint(FocusFrame.healthbar)")
+    return abs(r - g) < 0.1 and abs(g - b) < 0.1, (round(r, 2), round(g, 2), round(b, 2))
+
+
+# Grey When Tagged by Others on the unit frames (targetTapped, asked for): the game's target frame greys only its name
+# strip and portrait, on UNIT_FACTION, so the liquid greys then too.
+sf.execute("__units.focus.tapDenied = true; __fire('UNIT_FACTION', 'focus')")
+run(sf, 0.2)
+grey, seen = focus_grey()
+check(grey and sf.eval("__ns.Core.Get('targetTapped')") is True,
+      f"on by default: a mob another player tagged turns the focus's health grey over Class Color {seen}")
+sf.execute("__settings.targetTapped:SetValue(false)")
+run(sf, 0.2)
+grey, seen = focus_grey()
+check(not grey, f"Grey When Tagged by Others off on the Target page: the colour picked stays {seen}")
+sf.execute("__settings.targetTapped:SetValue(true); __units.focus.tapDenied = nil; __fire('UNIT_FACTION', 'focus')")
+run(sf, 0.2)
+grey, seen = focus_grey()
+check(not grey, f"and the mob's own colour comes back once the tag is gone {seen}")
+sf.execute("__target = { reaction = 2, tapDenied = true }; __fire('UNIT_FACTION', 'target')")
+run(sf, 0.2)
+r, g, b = sf.eval("__tint(TargetFrame.healthbar)")
+check(abs(r - g) < 0.1 and abs(g - b) < 0.1,
+      f"the target's own health greys the same way (its spot names no frame) ({r:.2f}, {g:.2f}, {b:.2f})")
+# A target of target has no events of its own: the tag shows on the mob's nameplate's UNIT_FACTION.
+sf.execute("__units.targettarget = { reaction = 2, tapDenied = true }; __fire('UNIT_FACTION', 'nameplate1')")
+run(sf, 0.2)
+r, g, b = sf.eval("__tint(TargetFrameToT.HealthBar)")
+check(abs(r - g) < 0.1 and abs(g - b) < 0.1,
+      f"a target of target another player tags greys when its nameplate says so ({r:.2f}, {g:.2f}, {b:.2f})")
+sf.execute("__units.targettarget = { reaction = 5 }; __fire('UNIT_TARGET', 'target')")
+sf.execute("__target = nil; __fire('UNIT_FACTION', 'target')")
 sf.execute("__settings.targetHealthColor:SetValue('fire')")
 run(sf, 0.2)
 r, g, b = sf.eval("__tint(FocusFrame.healthbar)")
 pr, pg, pb = sf.eval("__tint(PetFrameHealthBar)")
-check(r > 0.8 and b < 0.3 and pb > 0.5, "the focus follows the target's Fire; the pet keeps yours")
+check(r > 0.6 and r > g + 0.3 and b < 0.3 and pb > 0.5, "the focus follows the target's Fire; the pet keeps yours")
 sf.execute("__settings.focusHealthColor:SetValue('frost'); __settings.petHealthColor:SetValue('fire')")
 run(sf, 0.2)
 r, g, b = sf.eval("__tint(FocusFrame.healthbar)")
 tr, tg, tb = sf.eval("__tint(TargetFrameToT.HealthBar)")
 pr, pg, pb = sf.eval("__tint(PetFrameHealthBar)")
 hr, hg, hb = sf.eval("__tint(PlayerFrame.healthbar)")
-check(b > 0.8 and tr > 0.8 and tb < 0.3 and pr > 0.8 and pb < 0.3 and hb > 0.5,
+# Fire flickers (its red was seen from 0.82 to 1 here, run to run), so it is told apart by its hue.
+check(b > 0.8 and tr > 0.6 and tr > tg + 0.3 and tb < 0.3 and pr > 0.6 and pr > pg + 0.3 and pb < 0.3 and hb > 0.5,
       "each frame's own colour: the focus Frost, the target of target still the target's Fire, the pet Fire, you yours")
 before = sf.eval("__motes(PetFrameHealthBar)")
 sf.execute("__fire('UNIT_HEALTH', 'pet')")
@@ -844,6 +1018,122 @@ pf.execute("__ns.Editor.Close()")
 pf.execute("SlashCmdList.SMOOTHANIMATEDBARS('debug')")
 check(any("party1 health" in m and "live yes" in m for m in chat(pf)), "/sab debug lists the party bars by their unit")
 check(not any("Error" in m for m in chat(pf)), "no errors")
+# The heal marker on the party's health: the player's own heals on each member, kept by the member's GUID.
+hp = session()
+hp.execute("""
+    __units.party1 = { isOtherPlayer = true, class = 'MAGE', power = 0, name = 'Alys', guid = 'Player-1-00000002' }
+    __units.party2 = { isOtherPlayer = true, class = 'WARRIOR', power = 1, name = 'Borin', realm = 'Otherrealm',
+                       guid = 'Player-2-00000003' }
+    for i = 1, 2 do
+        local f = PartyFrame['MemberFrame' .. i]
+        for _, b in ipairs({ f.HealthBarContainer.HealthBar, f.ManaBar }) do b:SetMinMaxValues(0, __secret()); b:SetValue(__secret()) end
+        f:Show()
+    end
+    __fire('GROUP_ROSTER_UPDATE')
+    __spells[139] = { 'Renew', 'Heals the target of 830 damage over 15 sec.' }
+    __spells[2061] = { 'Flash Heal', 'Heals a friendly target for 193 to 237.' }
+    __spells[746] = { 'First Aid', 'Heals 66 damage over 6 sec.' }
+    function __pbar(i) return PartyFrame['MemberFrame' .. i].HealthBarContainer.HealthBar end
+    function __pm(i) return select(4, __ns.HealMarker.State())[__pbar(i)] end
+    function __for(unit) return (__ns.Heals.For(unit)) end
+    function __instant(id, guid, name)
+        __fire('UNIT_SPELLCAST_SENT', 'player', name, guid, id)
+        __fire('UNIT_SPELLCAST_SUCCEEDED', 'player', guid, id)
+    end
+""")
+run(hp, 1.2)
+check(hp.eval("__pm(1) ~= nil and __pm(2) ~= nil") and not hp.eval("__pm(1).clip.shown or __pm(2).clip.shown")
+      and hp.eval("__pm(1).spec.mask == PartyFrame.MemberFrame1.HealthBarContainer.HealthBarMask"),
+      "a heal marker on each party member's health once it has the liquid, cut by its mask, nothing shown without heals")
+hp.execute("__instant(139, 'Cast-1', 'Alys'); __renewAt = __now")
+run(hp, 0.3)
+check(hp.eval("__for('party1')") == 830 and hp.eval("__for('party2')") == 0 and hp.eval("(__ns.Heals.Player())") == 0,
+      "Renew sent at a member by name: on the way to them, not to the player or anyone else")
+check(hp.eval("__pm(1).clip.shown and __pm(1).liquids[1].pool.shown") and hp.eval("__pm(1).liquids[1].themeKey") == "holy"
+      and not hp.eval("__pm(2).clip.shown") and not hp.eval("__ns.HealMarker.State().clip.shown"),
+      "and shows on their bar alone, in the healer's colour (a paladin's Holy)")
+check(hp.eval("__pbar(1).MyHealPredictionBar.Fill:GetAlpha()") == 0 and hp.eval("__pbar(2).MyHealPredictionBar.Fill:GetAlpha()") == 1,
+      "the game's prediction of your heals hidden on that bar while the marker shows, left on the others")
+hp.execute("""__fire('UNIT_SPELLCAST_SENT', 'player', 'Borin-Otherrealm', 'Cast-2', 2061)
+    __fire('UNIT_SPELLCAST_START', 'player', 'Cast-2', 2061)""")
+run(hp, 0.3)
+casting = hp.eval("__for('party2')")
+check(casting == 193 and hp.eval("__pm(2).clip.shown"),
+      f"a heal being cast on a member from another realm, by Name-Realm: shown on their bar while cast ({casting})")
+hp.execute("__fire('UNIT_SPELLCAST_STOP', 'player', 'Cast-2', 2061); __fire('UNIT_SPELLCAST_SUCCEEDED', 'player', 'Cast-2', 2061)")
+run(hp, 0.3)
+check(hp.eval("__for('party2')") == 0 and hp.eval("__for('party1')") == 830, "and gone once it lands, Renew still on the first")
+hp.execute("""__target = { name = 'Borin', guid = 'Player-2-00000003', friendly = true, unit = 'party2' }
+    __fire('UNIT_SPELLCAST_SENT', 'player', '', 'Cast-3', 746)
+    __fire('UNIT_SPELLCAST_CHANNEL_START', 'player', 'Cast-3', 746)""")
+run(hp, 0.3)
+check(hp.eval("__for('party2')") == 66 and hp.eval("__pm(2).liquids[1].themeKey") == "bandage",
+      "a bandage on a member sent with no name goes to the targeted member, in the bandage's look")
+hp.execute("__fire('UNIT_SPELLCAST_CHANNEL_STOP', 'player', 'Cast-3', 746); __target = nil")
+hp.execute("__instant(139, 'Cast-4', 'Stranger')")
+run(hp, 0.3)
+check(hp.eval("__for('party2')") == 0 and hp.eval("(__ns.Heals.Player())") == 0 and hp.eval("__for('party1')") == 830,
+      "a heal on someone outside the party is not kept, and does not land on a member or you")
+# The party's tokens move round (someone leaves, the game renumbers): the heal stays with its member.
+hp.execute("""__units.party1, __units.party2 = __units.party2, __units.party1
+    __fire('GROUP_ROSTER_UPDATE')""")
+run(hp, 0.3)
+check(hp.eval("__for('party2')") == 830 and hp.eval("__for('party1')") == 0
+      and hp.eval("__pm(2).clip.shown") and not hp.eval("__pm(1).clip.shown"),
+      "the members change places: the Renew follows Alys onto her new bar")
+hp.execute("__aurasReadable = true; __units.party2.auras = { Renew = { expirationTime = __now + 4, fromPlayer = true } }")
+run(hp, 0.7)
+left = hp.eval("__for('party2')")
+check(0 < left <= 332, f"out of combat, the member's Renew seen on them: its aura ends sooner, so fewer ticks to come ({left})")
+hp.execute("__units.party2.auras = {}")
+run(hp, 0.7)
+check(hp.eval("__for('party2')") == 0 and any("GONE Renew: its aura is not on party2" in m for m in hp.eval("__ns.Heals.Debug(30)").values()),
+      "and dropped once it is gone from them (dispelled), as on you")
+hp.execute("""__instant(139, 'Cast-S1', 'Alys')
+    __units.party2.auras = { Renew = { expirationTime = __now + 14, fromPlayer = true } }""")
+run(hp, 0.7)
+hp.execute("__units.party2.auras = {}; __units.party2.farAway = true")
+run(hp, 0.7)
+check(hp.eval("__for('party2')") > 0, "a member out of sight, whose auras cannot be read: their Renew is kept")
+hp.execute("__units.party2.farAway = nil; __units.party2.auras = nil")
+run(hp, 0.7)
+hp.execute("__fire('UNIT_SPELLCAST_SENT', 'player', __secret(), 'Cast-S2', 2061); __fire('UNIT_SPELLCAST_START', 'player', 'Cast-S2', 2061)")
+run(hp, 0.2)
+check(hp.eval("(__ns.Heals.Player())") == 0 and hp.eval("__for('party1')") == 0,
+      "a heal sent at a name the client keeps secret: kept for nobody, not taken for you")
+hp.execute("__fire('UNIT_SPELLCAST_STOP', 'player', 'Cast-S2', 2061); __fire('UNIT_SPELLCAST_FAILED', 'player', 'Cast-S2', 2061)")
+hp.execute("__aurasReadable = false; __instant(139, 'Cast-5', 'Borin'); __fire('PLAYER_DEAD')")
+run(hp, 0.3)
+check(hp.eval("__for('party1')") == 830, "your death does not take the Renew off a member: it keeps ticking")
+hp.execute("""__units.party3 = { isOtherPlayer = true, name = 'Testchar', realm = 'Otherrealm', guid = 'Player-2-00000009' }
+    __instant(139, 'Cast-6', 'Testchar-Otherrealm')""")
+check(hp.eval("__for('party3')") == 830 and hp.eval("(__ns.Heals.Player())") == 0,
+      "a member from another realm with your first name: a heal sent at Name-Realm is theirs, not yours")
+hp.execute("__instant(139, 'Cast-7', 'Testchar-Mockrealm')")
+check(hp.eval("(__ns.Heals.Player())") == 830, "and Name-YourRealm is yours")
+before_alys = hp.eval("__for('party2')")
+hp.execute("__instant(139, 'Cast-8', 'Alys-Otherrealm')")
+check(hp.eval("__for('party2')") == before_alys,
+      "a heal on someone outside the group from another realm is not taken for the member of that first name")
+# Since client build 71037 GetRealmName gives "": the loose "Name-..." readings take over, after the exact ones.
+hp.execute("__player.realm = ''; __fire('PLAYER_DEAD')")
+check(hp.eval("(__ns.Heals.Player())") == 0, "(your death takes your own Renew off)")
+hp.execute("__instant(139, 'Cast-9', 'Testchar-Otherrealm')")
+check(hp.eval("(__ns.Heals.Player())") == 0 and hp.eval("__for('party3')") == 830,
+      "no realm: a member from another realm with your first name still gets a heal sent at their Name-Realm")
+hp.execute("__instant(139, 'Cast-10', 'Testchar-Mockrealm')")
+check(hp.eval("(__ns.Heals.Player())") == 830, "no realm: a heal sent at Name-YourRealm is still yours")
+hp.execute("__player.realm = '   '; __fire('PLAYER_DEAD'); __instant(139, 'Cast-11', 'Testchar-Mockrealm')")
+check(hp.eval("(__ns.Heals.Player())") == 830, "a realm of only spaces counts as none too")
+hp.execute("__player.realm = 'Mockrealm'; __units.party3 = nil")
+check(any("party1: health on the way 830 (Renew 830)" in m for m in hp.eval("__ns.Heals.Debug(5)").values())
+      and any("Heal marker (party health on party1)" in m for m in hp.eval("__ns.HealMarker.Debug()").values()),
+      "/sab heals lists each member's heals and their markers")
+hp.execute("__settings.heals:SetValue(false)")
+run(hp, 0.3)
+check(not hp.eval("__pm(1).clip.shown") and hp.eval("__pbar(1).MyHealPredictionBar.Fill:GetAlpha()") == 1,
+      "Heal Marker off: the party's markers go and the game's prediction comes back")
+check(not any("Error" in m for m in chat(hp)), "no errors")
 # A member frame only there after login, and the pool handing the frames out in other places by then (it does each time
 # the party frame is shown): the new frame gets the liquid when the group changes, and no bar gets two.
 late = session(setup="__hidden = PartyFrame.MemberFrame1; PartyFrame.MemberFrame1 = nil")
@@ -862,7 +1152,10 @@ check(late.eval(f"(select(2, __liquid({PARTY_HEALTH.format(2)})))") > 0 and not 
       "a member frame missing at login: nothing reported, built when the group changes, wherever the pool puts it")
 check(all(late.eval(f"""(function()
     local n = 0
-    for _, f in ipairs(__frames) do if f.parent == {b} and f.SetValue then n = n + 1 end end
+    local heal = select(4, __ns.HealMarker.State())[{b}] -- the heal marker's own hidden bar is on the health bar too
+    for _, f in ipairs(__frames) do
+        if f.parent == {b} and f.SetValue and not (heal and f == heal.proxy) then n = n + 1 end
+    end
     return n
 end)()""") == 1 for b in [PARTY_HEALTH.format(i) for i in range(1, 5)] + [PARTY_POWER.format(i) for i in range(1, 5)]),
       "one liquid on each of the eight bars")
@@ -1115,11 +1408,224 @@ check(all(rf.eval(f"(select(2, __liquid({b})))") == 0 and rf.eval(f"{b}.fill.alp
 check(rf.eval("(select(2, __liquid(CompactRaidFrame2.powerBar)))") > 0
       and rf.eval("(select(2, __liquid(CompactRaidGroup1Member1.powerBar)))") > 0,
       "and power keeps its liquid with health off, on frames made later too")
+# The heal marker on raid-style frames: a raid-style party, the player's own frame first, then two members.
+rh = session()
+rh.execute("""
+    __units.party1 = { isOtherPlayer = true, class = 'MAGE', power = 0, name = 'Alys', guid = 'Player-1-00000002' }
+    __units.party2 = { isOtherPlayer = true, class = 'WARRIOR', power = 1, name = 'Borin', guid = 'Player-1-00000003' }
+    function __raidFrame(name, unit)
+        local f = CreateFrame("Button", name, UIParent)
+        f.w, f.h, f.unit, f.displayedUnit = 98, 44, unit, unit
+        f.healthBar = CreateFrame("StatusBar", name .. "HealthBar", f)
+        f.healthBar.w, f.healthBar.h = 96, 42
+        f.healthBar:SetMinMaxValues(0, __secret()); f.healthBar:SetValue(__secret())
+        -- The game's prediction of your heals: a texture on the button (CompactUnitFrame.xml, BORDER 5).
+        f.myHealPrediction = f:CreateTexture(nil, "BORDER", nil, 5)
+        f:Show()
+        return f
+    end
+    __raidFrame("CompactPartyFrameMember1", "player")
+    __raidFrame("CompactPartyFrameMember2", "party1")
+    __raidFrame("CompactPartyFrameMember3", "party2")
+    __spells[139] = { 'Renew', 'Heals the target of 830 damage over 15 sec.' }
+    __spells[746] = { 'First Aid', 'Heals 66 damage over 6 sec.' }
+    function __rbar(i) return _G['CompactPartyFrameMember' .. i].healthBar end
+    function __rm(i) return select(4, __ns.HealMarker.State())[__rbar(i)] end
+    function __instant(id, guid, name)
+        __fire('UNIT_SPELLCAST_SENT', 'player', name, guid, id)
+        __fire('UNIT_SPELLCAST_SUCCEEDED', 'player', guid, id)
+    end
+""")
+rh.execute("__settings.raidHealth:SetValue(true)")
+run(rh, 1.3)
+check(all(rh.eval(f"__rm({i}) ~= nil and __rm({i}).raid == true") for i in (1, 2, 3))
+      and not rh.eval("__rm(1).clip.shown or __rm(2).clip.shown"),
+      "with raid health on, a heal marker on each raid-style frame's health, nothing shown without heals")
+rh.execute("""__lookups = 0
+    local keyOf = __ns.Heals.KeyOf
+    __ns.Heals.KeyOf = function(...) __lookups = __lookups + 1; return keyOf(...) end""")
+run(rh, 0.6)
+check(rh.eval("__lookups") == 0, "with no heal going anywhere, the markers look nothing up (a raid's dozens wait idle)")
+# /sab raid reports our liquid's state on each bar and the player's own frame in chat (a player's own raid frame showed
+# black until a /reload; cause not found).
+rh.execute("SlashCmdList.SMOOTHANIMATEDBARS('raid')")
+said = chat(rh)
+own_at = next((i for i, m in enumerate(said) if "your own frame:" in m), None)
+check(own_at is not None and any("live yes" in m and "ours:" in m and "unit player" in m and "textures shown" in m
+                                  for m in said[own_at:])
+      and any("Heal marker (" in m and "on player" in m for m in said[own_at:])
+      and any("your own frames: 1" in m for m in said)
+      and not any("report failed" in m or "Error" in m for m in said),
+      "/sab raid shows your own frame with our liquid's state and its heal marker's")
+rh.execute("__instant(139, 'Cast-1', 'Alys')")
+run(rh, 0.4)
+check(rh.eval("(__ns.Heals.For('party1'))") == 830 and rh.eval("__rm(2).clip.shown and __rm(2).liquids[1].pool.shown")
+      and not rh.eval("__rm(3).clip.shown") and not rh.eval("__rm(1).clip.shown"),
+      "a Renew on a member shows on their raid-style frame alone")
+check(rh.eval("CompactPartyFrameMember2.myHealPrediction:GetAlpha()") == 0
+      and rh.eval("CompactPartyFrameMember3.myHealPrediction:GetAlpha()") == 1,
+      "the button's own prediction of your heals hidden on that frame while it shows")
+check(rh.eval("""(function()
+    local m = __rm(2)
+    if #m.liquids ~= 1 or m.liquids[1].seam ~= nil then return false end
+    if m.clip.clipsChildren or m.liquids[1].pool.clipsChildren then return false end
+    local d, n = m.liquids[1], 0
+    local motes = {}
+    for _, mote in ipairs(d.liquid.motes) do motes[mote.tex] = true end
+    for _, t in ipairs(d.liquid.textures) do
+        local square = t.masks and t.masks[1] and t.masks[1].file:find("Square$")
+        if not square then return false end
+        if d.liquid.drawLayers[t][1] == "OVERLAY" then -- bubbles and motes
+            if t.layer ~= "BORDER" or t.sub > 3 then return false end
+            if motes[t] and t.masks[2] then return false end -- motes may fly back over the health
+        else
+            if t.layer ~= "BACKGROUND" or t.sub < 1 or t.masks[2] ~= d.poolMask then return false end
+            n = n + 1
+        end
+    end
+    return n > 0 and d.poolMask.points.TOPLEFT.rel == d.from
+end)()"""), "laid out for raid frames: one heal liquid in BACKGROUND, over the button's background and under the "
+      "health liquid, its motes in BORDER under the game's prediction; cut by square masks to the bar and to past the "
+      "health's edge, no clip frame and no seam")
+rh.execute("""__fire('UNIT_SPELLCAST_SENT', 'player', '', 'Cast-2', 746)
+    __fire('UNIT_SPELLCAST_CHANNEL_START', 'player', 'Cast-2', 746)""")  # a bandage on yourself, no target
+run(rh, 0.4)
+check(rh.eval("__rm(1).clip.shown") and rh.eval("__rm(1).liquids[1].themeKey") == "bandage"
+      and rh.eval("__ns.HealMarker.State().clip.shown"),
+      "your own raid-style frame shows your heals, as your player frame does")
+rh.execute("__instant(139, 'Cast-3', 'Borin')")
+run(rh, 0.4)
+check(rh.eval("__rm(3).liquids[1].themeKey") == "holy", "a heal on the other member on theirs")
+# In a raid: raid units, the player's own among them, and the raid frames handed from member to member.
+rh.execute("""
+    __units.raid1 = { isOtherPlayer = true, class = 'PRIEST', name = 'Cael', guid = 'Player-1-00000004' }
+    __units.raid2 = { isMe = true }
+    __units.raid3 = { isOtherPlayer = true, class = 'MAGE', name = 'Alys', guid = 'Player-1-00000002' }
+    __raidFrame("CompactRaidFrame1", "raid1")
+    __raidFrame("CompactRaidFrame2", "raid2")
+    function __rr(i) return select(4, __ns.HealMarker.State())[_G['CompactRaidFrame' .. i].healthBar] end
+""")
+run(rh, 1.3)
+rh.execute("__instant(139, 'Cast-4', 'Cael')")
+run(rh, 0.4)
+check(rh.eval("__rr(1) ~= nil and __rr(1).clip.shown") and rh.eval("(__ns.Heals.For('raid1'))") == 830
+      and rh.eval("(__ns.Heals.For('raid3'))") == rh.eval("(__ns.Heals.For('party1'))") > 0,
+      "a Renew on a raid member by name shows on their raid frame; one on a member in your party is theirs by raid unit too")
+check(rh.eval("__rr(2).clip.shown") and rh.eval("(__ns.Heals.For('raid2'))") == rh.eval("(__ns.Heals.Player())"),
+      "your own raid unit is you: your heals on your raid frame")
+rh.execute("__units.raid4 = { guid = 'Player-1-00000001' }")  # UnitIsUnit no help (secret in game): the GUID is yours
+check(rh.eval("(__ns.Heals.KeyOf('raid4'))") == "player", "and known by its GUID where UnitIsUnit gives no answer")
+mine = rh.eval("(__ns.Heals.Player())")
+rh.execute("__instant(139, 'Cast-9', 'Testchar-Otherrealm')")
+check(rh.eval("(__ns.Heals.Player())") == mine,
+      "in a raid, a heal on someone outside it with your first name, from another realm, is not taken for yours")
+rh.execute("CompactRaidFrame1.displayedUnit = 'raid3'; CompactRaidFrame1.unit = 'raid3'")
+run(rh, 0.3)
+check(rh.eval("__rr(1).clip.shown") and rh.eval("__rr(1).owner") == "Player-1-00000002",
+      "a raid frame handed to another member shows theirs")
+rh.execute("EditModeManagerFrame = { IsEditModeActive = function() return true end }")
+run(rh, 0.3)
+check(not rh.eval("__rr(1).clip.shown or __rr(2).clip.shown"),
+      "none in Edit Mode, whose preview puts you on every frame")
+rh.execute("EditModeManagerFrame = nil; __settings.raidHealth:SetValue(false)")
+run(rh, 0.3)
+check(not rh.eval("__rr(1).clip.shown") and rh.eval("CompactRaidFrame1.myHealPrediction:GetAlpha()") == 1,
+      "Raid Frames Health off: no marker, the game's prediction back")
+check(not any("Error" in m for m in chat(rh)), "no errors")
+# A raid-style frame handed to another member while no heal is out: the first heal on them still splashes.
+rq = session()
+rq.execute("""
+    __units.party1 = { isOtherPlayer = true, class = 'MAGE', name = 'Alys', guid = 'Player-1-00000002' }
+    __units.party2 = { isOtherPlayer = true, class = 'PRIEST', name = 'Cael', guid = 'Player-1-00000004' }
+    local f = CreateFrame("Button", "CompactPartyFrameMember2", UIParent)
+    f.w, f.h, f.unit, f.displayedUnit = 98, 44, 'party1', 'party1'
+    f.healthBar = CreateFrame("StatusBar", "CompactPartyFrameMember2HealthBar", f)
+    f.healthBar.w, f.healthBar.h = 96, 42
+    f.healthBar:SetMinMaxValues(0, __secret()); f.healthBar:SetValue(__secret())
+    f.myHealPrediction = f:CreateTexture(nil, "BORDER", nil, 5)
+    f:Show()
+    __spells[139] = { 'Renew', 'Heals the target of 830 damage over 15 sec.' }
+""")
+rq.execute("__settings.raidHealth:SetValue(true)")
+run(rq, 1.3)
+rq.execute("""CompactPartyFrameMember2.displayedUnit = 'party2'; CompactPartyFrameMember2.unit = 'party2'""")
+run(rq, 0.5)
+rq.execute("""local m = select(4, __ns.HealMarker.State())[CompactPartyFrameMember2.healthBar]
+    __splashes = 0
+    local liquid = m.liquids[1].liquid
+    local splash = liquid.Splash
+    liquid.Splash = function(...) __splashes = __splashes + 1; return splash(...) end
+    __fire('UNIT_SPELLCAST_SENT', 'player', 'Cael', 'Cast-Q1', 139)
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'player', 'Cast-Q1', 139)""")
+run(rq, 0.3)
+check(rq.eval("(__ns.Heals.For('party2'))") == 830 and rq.eval("__splashes") > 0,
+      "a frame handed to another member while no heal was out: the first heal on them still splashes")
 rf.execute("__settings.raidPower:SetValue(false)")
 run(rf, 0.2)
 check(all(rf.eval(f"(select(2, __liquid({b})))") == 0 and rf.eval(f"{b}.fill.alpha") == 1 for b in POWER),
       "Power off: the game's power bars back")
 check(not any("Error" in m for m in chat(rf)), "no errors")
+
+print("== a raid frame with no size of its own")
+# Seen in game: the player's own frame black until a /reload. The likely way: built on while alone (its bars 0 x 0), its
+# size then not readable.
+for said, size in (("secret", "__secret()"), ("nothing", "0")):
+    rs = session("{ setupDone = true, raidHealth = true, raidPower = true }", """
+        local f = CreateFrame("Button", "CompactPartyFrameMember1", UIParent)
+        f.w, f.h, f.unit, f.displayedUnit = 98, 44, 'player', 'player'
+        for _, key in ipairs({ "healthBar", "powerBar" }) do
+            local b = CreateFrame("StatusBar", "CompactPartyFrameMember1" .. key, f)
+            b.w, b.h = 0, key == "healthBar" and 0 or 16
+            b:SetMinMaxValues(0, __secret()); b:SetValue(__secret())
+            f[key] = b
+        end
+        f.powerBarUsedHeight = 0
+        f:Hide()""")
+    run(rs, 1.3)
+    rs.execute(f"""__combat = true
+        CompactPartyFrameMember1.powerBarUsedHeight = 8
+        for _, key in ipairs({{ "healthBar", "powerBar" }}) do
+            CompactPartyFrameMember1[key].w, CompactPartyFrameMember1[key].h = {size}, {size}
+        end
+        CompactPartyFrameMember1:Show()""")
+    run(rs, 1.0)
+    H, P = "CompactPartyFrameMember1.healthBar", "CompactPartyFrameMember1.powerBar"
+    check(rs.eval(f"(select(2, __liquid({H})))") > 0 and rs.eval(f"(select(2, __liquid({P})))") > 0
+          and rs.eval(f"__ns.Bars.stateOf[{H}].width") == 96 and rs.eval(f"__ns.Bars.stateOf[{H}].height") == 34
+          and rs.eval(f"__ns.Bars.stateOf[{P}].width") == 96 and rs.eval(f"__ns.Bars.stateOf[{P}].height") == 8,
+          f"its size {said} once shown: drawn at its button's, less the power bar")
+    rs.execute(f"CompactPartyFrameMember1.w, CompactPartyFrameMember1.h = __secret(), __secret();"
+               f" CompactPartyFrameMember1.powerBarUsedHeight = 0")
+    run(rs, 0.5)
+    check(rs.eval(f"__ns.Bars.stateOf[{H}].width") == 96 and rs.eval(f"__ns.Bars.stateOf[{H}].height") == 34,
+          "its button's kept too: the size last known")
+    check(not any("rror" in m for m in chat(rs)), "no errors")
+for said, first, want in (("a wide frame that had a size", "142, 70", (142, 70)),
+                          ("a frame that never had one", "__secret(), __secret()", (96, 42))):
+    rs = session("{ setupDone = true, raidHealth = true }", f"""
+        local f = CreateFrame("Button", "CompactPartyFrameMember1", UIParent)
+        f.w, f.h, f.unit, f.displayedUnit, f.powerBarUsedHeight = 144, 72, 'player', 'player', 0
+        if {"true" if "never" in said else "false"} then f.w, f.h = __secret(), __secret() end
+        local b = CreateFrame("StatusBar", nil, f)
+        b.w, b.h = {first}
+        b:SetMinMaxValues(0, __secret()); b:SetValue(__secret())
+        f.healthBar = b""")
+    run(rs, 1.3)
+    rs.execute("""local f = CompactPartyFrameMember1
+        f.w, f.h, f.healthBar.w, f.healthBar.h = __secret(), __secret(), __secret(), __secret()""")
+    run(rs, 0.5)
+    H = "CompactPartyFrameMember1.healthBar"
+    check((rs.eval(f"__ns.Bars.stateOf[{H}].width"), rs.eval(f"__ns.Bars.stateOf[{H}].height")) == want
+          and rs.eval(f"(select(2, __liquid({H})))") > 0, f"{said}, both its sizes then secret: drawn at {want[0]} x {want[1]}")
+    check(not any("rror" in m for m in chat(rs)), "no errors")
+ns = session("{ setupDone = true }")
+ns.execute("PlayerFrame.healthbar.w, PlayerFrame.healthbar.h = 0, 0")
+run(ns, 0.5)
+check(ns.eval("PlayerFrame.healthbar.fill.alpha") == 1, "any other bar with no size at all shows the game's own fill, not nothing")
+ns.execute("PlayerFrame.healthbar.w, PlayerFrame.healthbar.h = 124, 20")
+run(ns, 0.5)
+check(ns.eval("PlayerFrame.healthbar.fill.alpha") == 0 and ns.eval("(select(2, __liquid(PlayerFrame.healthbar)))") > 0,
+      "and the liquid once it has one")
 
 print("== a bar whose size is kept secret")
 ss = session("{ setupDone = true, dots = true }")
@@ -1192,6 +1698,504 @@ for key in keys:
     if lua2.eval("(select(2, __liquid(PlayerFrame.healthbar)))") == 0:
         broken.append(key)
 check(not broken and not any("Error in" in m for m in chat(lua2)), f"all {len(keys)} colour choices draw ({broken})")
+
+print("== bar height sliders (a test: the editor's examples only)")
+hs = session()
+hs.execute("__ns.Editor.Open('player')")
+EX = "__ns.Editor.State().ui.examples.frames"
+PAGE = "__ns.Editor.State().ui.pages"
+check(hs.eval(PAGE + ".player.sliders.playerHealthHeight.slider ~= nil")
+      and hs.eval(PAGE + ".player.sliders.playerPowerHeight.slider:GetValue()") == 10,
+      "the Player page has the game's sliders for both bar heights, at the game's 20 and 10")
+check(hs.eval(EX + ".player.health.h") == 20 and hs.eval(EX + ".player.art.shown") and hs.eval(EX + ".h") == 100,
+      "at the game's heights the example is the game's frame, its own art")
+hs.execute(PAGE + ".player.sliders.playerHealthHeight.slider:SetValue(32)")
+run(hs, 0.3)
+check(hs.eval("__ns.Core.db.playerHealthHeight") == 32 and hs.eval(EX + ".player.health.h") == 32
+      and hs.eval(EX + ".player.h") == 112 and not hs.eval(EX + ".player.art.shown") and hs.eval(EX + ".h") == 112,
+      "sliding it saves the setting and lays the player's example out again: bar 32 tall, art in slices, frame taller")
+check(hs.eval(EX + ".target.health.h") == 20, "the target's example keeps its own height")
+# The health mask's slot (3.75 to 16.88 below the bar's top in its 32, which starts 6 above the bar) is 12 taller and
+# starts where it did, as the art's slot.
+my, mh = hs.eval(EX + ".player.health.HealthBarMask.points.TOPLEFT.y"), hs.eval(EX + ".player.health.HealthBarMask.h")
+share0, share1 = (3.75 + 6) / 32, (16.88 + 6) / 32
+start, end = -my + share0 * mh, -my + share1 * mh
+check(abs(start - 3.75) < 0.01 and abs(end - (16.88 + 12)) < 0.01,
+      f"its mask lets the liquid through the whole taller slot, not just the middle ({start:.2f} to {end:.2f})")
+check(hs.eval("(select(2, __liquid(" + EX + ".player.health)))") > 0, "with the liquid in the taller bar")
+check(hs.eval("PlayerFrame.healthbar.h") == 20, "the real player frame is left alone")
+hot = "__ns.Editor.State().ui.hots.player"
+check(hs.eval(hot + ".dashH") == 120, f"the player's outline is drawn round the taller frame ({hs.eval(hot + '.dashH')})")
+used = hs.eval("#" + EX + ".player.slices")
+for v in (40, 25, 38):
+    hs.execute(PAGE + f".player.sliders.playerHealthHeight.slider:SetValue({v})")
+check(hs.eval("#" + EX + ".player.slices") <= used + 4 and hs.eval(EX + ".player.health.h") == 38,
+      "sliding back and forth reuses the art's textures")
+hs.execute("__ns.Editor.Show('target')")
+hs.execute(PAGE + ".target.sliders.targetPowerHeight.slider:SetValue(16)")
+run(hs, 0.2)
+check(hs.eval(EX + ".target.power.h") == 16 and hs.eval(EX + ".target.health.h") == 20
+      and hs.eval(EX + ".target.h") == 106, "the Target page's sliders lay out the target's example")
+hs.execute("__settings.targetPowerHeight:SetValue(12)")
+check(hs.eval(PAGE + ".target.sliders.targetPowerHeight.slider:GetValue()") == 12
+      and hs.eval(EX + ".target.power.h") == 12, "a change made elsewhere moves the slider and the example")
+hs.execute("__ns.Editor.Show('player'); local b = __ns.Editor.State().ui.defaults; b.scripts.OnClick(b)")
+check(hs.eval("__ns.Core.db.playerHealthHeight") == 20 and hs.eval(EX + ".player.art.shown")
+      and hs.eval(EX + ".player.health.h") == 20, "Defaults puts the player's heights back, and the game's art")
+check(not any("rror" in m for m in chat(hs)), "no errors")
+
+print("== taller bars on the real frames (TallFrames.lua)")
+plain = session()
+run(plain, 0.5)
+check(plain.eval("__ns.TallFrames.State().player.f") is None and plain.eval("PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.alpha") != 0,
+      "at the game's heights nothing is built and the game's frames are left alone")
+tf = session("{ setupDone = true, playerHealthHeight = 30, playerPowerHeight = 14 }")
+run(tf, 0.5)
+ST = "__ns.TallFrames.State()"
+OURS = ST + ".player.f"
+check(tf.eval(ST + ".player.shown") and tf.eval(OURS + ".shown")
+      and tf.eval(OURS + ".points.BOTTOMLEFT.rel == PlayerFrame"),
+      "with the player's bars taller, a frame of ours shows on the player frame, from its bottom edge")
+check(tf.eval(OURS + ".health.h") == 30 and tf.eval(OURS + ".power.h") == 14 and tf.eval(OURS + ".h") == 114,
+      "its bars as tall as asked, the frame grown upward by both")
+check(tf.eval("SmoothAnimatedBars.HasBar(" + OURS + ".health)") and tf.eval("SmoothAnimatedBars.HasBar(" + OURS + ".power)")
+      and tf.eval("(select(2, __liquid(" + OURS + ".health)))") > 0,
+      "its bars are handed to the liquid")
+check(tf.eval("issecretvalue(" + OURS + ".health.value)") and tf.eval("issecretvalue(" + OURS + ".power.value)"),
+      "with the game's values, secret, handed on")
+check(tf.eval("PlayerFrame.PlayerFrameContainer.alpha") == 0 and tf.eval("PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.alpha") == 0,
+      "the game's art and main content (bars, name, level, glows) are faded while ours shows, by their frames")
+check(tf.eval("__ns.Bars.Sight(PlayerFrame.healthbar)") == "faded", "so the liquid on the game's own bar pauses")
+check(tf.eval("__ns.Bars.stateOf[PlayerFrame.healthbar].rested == true")
+      and tf.eval("__ns.Bars.stateOf[PlayerFrame.manabar].rested == true"),
+      "and rests, not looked at every frame while ours shows (Bars.Rest)")
+tf.execute("""local flash = PlayerFrame.PlayerFrameContainer.FrameFlash
+    flash:SetVertexColor(1, 0.5, 0); flash:Show()
+    local status = PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.StatusTexture
+    status:Show(); status:SetAlpha(0.4)""")
+run(tf, 0.3)
+GLOW = OURS + ".glows[1]"
+check(tf.eval(GLOW + " ~= nil") and tf.eval(GLOW + ".shown") and tf.eval(GLOW + ".slices[1].vc[2]") == 0.5
+      and tf.eval(GLOW + ".slices[1].tc ~= nil") and tf.eval(GLOW + ".slices[1].file") is not None,
+      "the aggro flash is drawn by ours, in its colour, laid out from the game's atlas as the art is")
+check(tf.eval(OURS + ".glows[2].shown") and tf.eval(OURS + ".glows[2].alpha") == 0.4,
+      "and the status glow, its alpha copied as the game pulses it")
+tf.execute("PlayerFrame.PlayerFrameContainer.FrameFlash:Hide()")
+run(tf, 0.1)
+check(not tf.eval(GLOW + ".shown"), "the flash hidden by the game: ours too")
+tf.execute("PlayerFrame.PlayerFrameContainer.AlternatePowerFrameTexture:Show()")
+run(tf, 0.3)
+check(not tf.eval(ST + ".player.shown") and tf.eval("PlayerFrame.PlayerFrameContainer.alpha") == 1,
+      "a druid's extra mana bar, with its own frame art: the game's frame given back")
+check(tf.eval("__ns.Bars.stateOf[PlayerFrame.healthbar].rested == nil")
+      and tf.eval("__ns.Bars.Sight(PlayerFrame.healthbar)") == "shown",
+      "its bars woken and drawn again as it is given back")
+tf.execute("PlayerFrame.PlayerFrameContainer.AlternatePowerFrameTexture:Hide()")
+run(tf, 0.3)
+check(tf.eval(OURS + ".nameText.text") == tf.eval("PlayerName.text") and tf.eval(OURS + ".levelText.text") == "38",
+      "the name and level are the game's")
+check(tf.eval("(select(4, " + OURS + ".nameText:GetTextColor()))") == 1
+      and tf.eval("(select(4, " + OURS + ".levelText:GetTextColor()))") == 1,
+      "and show, though the game's are faded (a text's colour carries its alpha: copied whole, they drew invisible)")
+# The PvP badge has a scale of its own (0.8), so it answers its place in its own units: 200 right of the frame's left
+# and 10 below its top on the screen, 20 of its units (16 of the frame's) across.
+tf.execute("""local icon = PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.PvpBackgroundIcon
+    icon.sx, icon.sy, icon.w, icon.h = 660 + 200, 1040 - 10, 20, 20
+    icon:Show()
+    PlayerPVPTimerText.text = '5 m'; PlayerPVPTimerText:Show()""")
+run(tf, 0.3)
+BADGE = "(function() for _, p in ipairs(" + ST + ".player.carried) do if p[1] == PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.PvpBackgroundIcon then return p[2] end end end)()"
+bx, by, bw = tf.eval(BADGE + ".points.CENTER.x"), tf.eval(BADGE + ".points.CENTER.y"), tf.eval(BADGE + ".w")
+check(abs(bx - 208) < 0.01 and abs(by + 18) < 0.01 and abs(bw - 16) < 0.01,
+      f"the PvP badge, drawn at 80% by the game, is carried to its own place and size, not off up and right "
+      f"(seen in game) ({bx:.1f}, {by:.1f}, {bw:.1f} across)")
+TIMER = "(function() for _, p in ipairs(" + ST + ".player.texts) do if p[1] == PlayerPVPTimerText then return p[2] end end end)()"
+check(tf.eval(TIMER + ".text") == "5 m" and tf.eval(TIMER + ".points.RIGHT.rel == " + BADGE)
+      and tf.eval("PlayerPVPTimerText.alpha") == 0,
+      "and the PvP timer beside it, the game's faded (left at the game's place, it stood apart from the badge)")
+# The hit numbers over the portrait, in what is faded with the main content: ours shows them as the game fades them.
+HIT = "PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.HitIndicator.HitText"
+OURHIT = ST + ".player.hit[2]"
+check(not tf.eval(OURHIT + ".shown"), "no hit number, none of ours")
+tf.execute(f"__fire('UNIT_COMBAT', 'player', 'WOUND', 'CRITICAL', __secret(), 1); __hitText = __secret(); {HIT}:SetText(__hitText); {HIT}:SetTextColor(0, 1, 0);"
+           f" {HIT}:SetAlpha(0.4); {HIT}:Show()")
+run(tf, 0.05)
+check(tf.eval(OURHIT + ".shown") and tf.eval(f"rawequal({OURHIT}.text, __hitText)")
+      and abs(tf.eval(OURHIT + ":GetAlpha()") - 0.4) < 1e-9 and tf.eval(OURHIT + ".textHeight") == 45
+      and tf.eval(f"(select(2, {OURHIT}:GetTextColor()))") == 1
+      and tf.eval(f"{OURHIT}.points.CENTER.rel == {OURS}.portrait"),
+      "a hit number (secret) shows over our portrait, in the game's colour and alpha, a crit's bigger, not grown with the ring")
+tf.execute("__fire('UNIT_COMBAT', 'player', 'WOUND', '', __secret(), 1)")
+run(tf, 0.05)
+check(tf.eval(OURHIT + ".textHeight") == 30, "a plain hit's at the usual size")
+tf.execute("__fire('UNIT_COMBAT', 'player', __secret(), __secret(), __secret(), 1)")
+run(tf, 0.05)
+check(tf.eval(OURHIT + ".textHeight") == 30
+      and not any("rror" in m for m in chat(tf)), "a hit kept secret is at the usual size, without an error")
+SIZE = lambda: tf.eval(OURHIT + ".textHeight")
+sizes = {}
+for action, flag, text in (("WOUND", "CRUSHING", None), ("WOUND", "GLANCING", None), ("WOUND", "ABSORB", "Absorb"),
+                           ("WOUND", "ABSORB", None), ("WOUND", "BLOCK_REDUCED", None), ("BLOCK", "", "Block"),
+                           ("IMMUNE", "", "Immune"), ("HEAL", "CRITICAL", None), ("DODGE", "", "Dodge")):
+    tf.execute(f"__fire('UNIT_COMBAT', 'player', '{action}', '{flag}', __secret(), 1);"
+               f" {HIT}:SetText({'__secret()' if text is None else repr(text)})")
+    run(tf, 0.05)
+    sizes[action, flag, text] = round(SIZE(), 2)
+check(list(sizes.values()) == [45, 22.5, 22.5, 30, 30, 22.5, 15, 45, 30],
+      f"every kind of hit at the game's size, a partly absorbed one's number at the usual ({list(sizes.values())})")
+check(abs(tf.eval(OURHIT + ".points.CENTER.y") + tf.eval(OURS + ".tall.scale")) < 1e-6 and tf.eval(OURHIT + ".sub") == 7,
+      "centred as the game's, over the icons round the portrait")
+tf.execute(f"{HIT}:SetText(__secret())")
+tf.execute(f"{HIT}:SetAlpha(1)")
+run(tf, 0.05)
+check(tf.eval(OURHIT + ":GetAlpha()") == 1, "and follows the game's fade each frame")
+tf.execute(f"{HIT}:GetParent():Hide()")
+run(tf, 0.05)
+check(not tf.eval(OURHIT + ".shown"), "hidden with the game's (an addon hiding the numbers' frame)")
+tf.execute(f"{HIT}:GetParent():Show(); {HIT}:Hide()")
+check(not tf.eval(ST + ".target.shown") and tf.eval("TargetFrame.TargetFrameContainer.alpha") != 0,
+      "the target's frame, at the game's heights, is left alone")
+tf.execute("__settings.targetHealthHeight:SetValue(26)")
+run(tf, 0.3)
+check(tf.eval(ST + ".target.shown") and tf.eval(ST + ".target.f.health.h") == 26
+      and tf.eval("TargetFrame.TargetFrameContainer.alpha") == 0 and tf.eval("TargetFrame.TargetFrameContent.TargetFrameContentMain.alpha") == 0,
+      "the target's taller too: ours shows and the game's art and name are faded")
+check(tf.eval(ST + ".target.f.points.BOTTOMLEFT.rel == TargetFrame"), "the target's grows upward too")
+# Health Bar Text Forever: the game's bar text faded to alpha 0, its own on the bar, a side one on the game's LeftText,
+# one hidden till the mouse is over the bar (alpha 0). Seen in game: the game's text back on ours, that addon's gone.
+tf.execute("""local bar = TargetFrame.healthbar
+    bar.TextString:SetText('3,040 / 3,040'); bar.TextString:Show(); bar.TextString:SetAlpha(0)
+    __hbtf = bar:CreateFontString(nil, 'OVERLAY', 'TextStatusBarText')
+    __hbtf:SetPoint('CENTER', bar, 'CENTER', 0, 0); __hbtf:SetFont('Fonts\\\\FRIZQT__.TTF', 8, ''); __hbtf:SetText('3,040 / 3,040')
+    __hbtfPct = bar:CreateFontString(nil, 'OVERLAY', 'TextStatusBarText')
+    __hbtfPct:SetPoint('LEFT', bar.TextString, 'LEFT', 0, 0); __hbtfPct:SetText('100%'); __hbtfPct:SetAlpha(0)""")
+run(tf, 1.1)  # new texts are looked for once a second (TallFrames.OtherTexts)
+OTHERS = ST + ".target.others"
+check(tf.eval(ST + ".target.f.health.text.alpha") == 0, "the game's bar text faded by another addon: our copy of it too")
+check(tf.eval(OTHERS + "[__hbtf].text") == "3,040 / 3,040" and tf.eval(OTHERS + "[__hbtf].shown")
+      and tf.eval(OTHERS + "[__hbtf].alpha") == 1 and tf.eval(OTHERS + "[__hbtf].fontSize") == 8
+      and tf.eval(OTHERS + "[__hbtf].points.CENTER.rel == " + ST + ".target.f.health"),
+      "another addon's text on the game's bar (Health Bar Text Forever's) is copied onto ours, in its own size")
+check(tf.eval(OTHERS + "[__hbtfPct].points.LEFT.rel == " + ST + ".target.f.health.text")
+      and tf.eval(OTHERS + "[__hbtfPct].alpha") == 0,
+      "one hung on the game's text hangs on our copy of it, and one it hides (till the mouse is over) stays hidden")
+tf.execute("__hbtfPct:SetAlpha(1)")
+run(tf, 0.3)
+check(tf.eval(OTHERS + "[__hbtfPct].alpha") == 1, "shown again with theirs")
+# Status Text "Both": the game's percentage on the left of the bar and its value on the right, its centre text hidden.
+tf.execute("""local bar = PlayerFrame.healthbar
+    bar.TextString:Hide(); bar.LeftText:SetText('100%'); bar.LeftText:Show()
+    bar.RightText:SetText('2,199'); bar.RightText:Show()""")
+run(tf, 0.3)
+OURH = ST + ".player.f.health"
+check(tf.eval(f"{OURH}.left.text") == "100%" and tf.eval(f"{OURH}.left.points.LEFT ~= nil")
+      and tf.eval(f"{OURH}.right.text") == "2,199" and tf.eval(f"{OURH}.right.points.RIGHT ~= nil")
+      and not tf.eval(f"{OURH}.text.shown"),
+      "Status Text Both on a taller bar: the percentage on the left, the value on the right, no centre text")
+# Seen in game: both side texts over each other in the middle, as if their places could not be read. Unreadable, each
+# goes to its own side.
+tf.execute("""__placeSrc = UIParent:CreateFontString(nil, 'OVERLAY')
+    function __placeSrc:GetPoint() return __secret('LEFT'), nil, __secret('LEFT'), __secret(2), __secret(0) end
+    __placeL = UIParent:CreateFontString(nil, 'OVERLAY'); __placeR = UIParent:CreateFontString(nil, 'OVERLAY')
+    __ns.TallFrames.PlaceText(__placeSrc, __placeL, UIParent, 'left')
+    __ns.TallFrames.PlaceText(__placeSrc, __placeR, UIParent, 'right')""")
+check(tf.eval("__placeL.points.LEFT ~= nil and __placeL.points.LEFT.x == 2")
+      and tf.eval("__placeR.points.RIGHT ~= nil and __placeR.points.RIGHT.x == -2"),
+      "a side text whose place is secret goes to its own side of our bar, not the middle")
+# Reported by players: grey bars after setting a Bar Height. Game Colour (the default) took our bar's own untinted white.
+FILL = "string.format('%.2f %.2f %.2f', unpack(__ns.Bars.stateOf[{}].liquid.theme.fillB))"
+check(tf.eval(FILL.format(ST + ".player.f.health")) == tf.eval(FILL.format("PlayerFrame.healthbar"))
+      and tf.eval(FILL.format(ST + ".player.f.power")) != "1.00 1.00 1.00",
+      "with Game Colour a taller frame's liquid takes the game's colours, as at the game's heights, not a white one")
+tf.execute("TargetFrame.buffsOnTop = true")
+run(tf, 0.3)
+check(tf.eval(ST + ".target.f.points.TOPLEFT.rel == TargetFrame") and tf.eval(ST + ".target.f.points.BOTTOMLEFT") is None,
+      "with Buffs on Top (the game puts the target's auras above its art) it grows down instead, clear of them")
+tf.execute("TargetFrame.buffsOnTop = false")
+run(tf, 0.3)
+check(tf.eval(ST + ".target.f.points.BOTTOMLEFT.rel == TargetFrame"), "and up again without")
+check(tf.eval("#" + ST + ".target.carried") >= 2
+      and tf.eval("TargetFrame.TargetFrameContent.TargetFrameContentContextual.HighLevelTexture.alpha") == 0,
+      "the icons round the portrait (the high level skull, the elite dragon) are carried to ours")
+# The combo points round the target's portrait (ComboFrame.lua): seen in game left round the game's smaller ring.
+cp = session("{ setupDone = true, targetHealthHeight = 40, targetPowerHeight = 20 }", """
+    ComboFrame = CreateFrame("Frame", "ComboFrame", TargetFrame)
+    ComboFrame:SetFrameLevel(500)
+    ComboFrame:SetPoint("CENTER", TargetFrame.TargetFrameContainer.Portrait, "CENTER", 2, 2)
+    ComboFrame.ComboPoints = {}
+    for i = 1, 5 do
+        local p = CreateFrame("Frame", nil, ComboFrame, "RogueComboPointTemplate")
+        local a = math.rad(-10 + (i - 1) * 21)
+        p:Setup()
+        p:SetScale(0.6)
+        p:SetPoint("CENTER", ComboFrame, "CENTER", math.cos(a) * 66, math.sin(a) * 66)
+        p:SetActiveNoAnimation(false)
+        ComboFrame.ComboPoints[i] = p
+    end
+    ComboFrame:Hide()
+    function __cp(i) return __ns.TallFrames.State().target.combo.points[i].ours end""")
+run(cp, 0.5)
+CB = ST + ".target.combo"
+check(cp.eval(CB + " ~= nil") and not cp.eval(CB + ".host.shown"), "no combo points, none of ours")
+cp.execute("""ComboFrame:SetAlpha(0.5); ComboFrame:Show()
+    ComboFrame.ComboPoints[5].unchargedEmptyToUnchargedFull.playing = true; ComboFrame.ComboPoints[5]:SetActive(true)""")
+run(cp, 0.3)
+scale = cp.eval(ST + ".target.f.tall.scale")
+check(scale > 1.05 and cp.eval(CB + ".host.points.CENTER.rel == " + ST + ".target.f.portrait")
+      and abs(cp.eval(CB + ".host.points.CENTER.x") - 2 * scale) < 1e-6
+      and all(abs(cp.eval(f"__cp({i}).scale") - 0.6 * scale) < 1e-6
+              and cp.eval(f"__cp({i}).points.CENTER.x == ComboFrame.ComboPoints[{i}].points.CENTER.x")
+              for i in range(1, 6)),
+      f"a taller target's combo points go round our ring, grown with it ({scale:.2f})")
+check(all(cp.eval(f"ComboFrame.ComboPoints[{i}].alpha") == 0 for i in range(1, 6)) and cp.eval("ComboFrame.alpha") == 0.5,
+      "the game's dots faded, not their frame, which fades itself in")
+check(cp.eval("__cp(5).isFull") is True and cp.eval("__cp(5).how") == "animated" and cp.eval("__cp(4).isFull") is False
+      and cp.eval(CB + ".host.alpha") == 0.5, "lit as the game's are, with its animation, and fading in with them")
+cp.execute("ComboFrame.ComboPoints[4]:SetActiveNoAnimation(true)")
+run(cp, 0.1)
+check(cp.eval("__cp(4).isFull") is True and cp.eval("__cp(4).how") == "at once", "a new target's points change at once")
+cp.execute("ComboFrame.ComboPoints[3].isFull = __secret(true)")
+run(cp, 0.1)
+check(cp.eval("issecretvalue(__cp(3).IconUncharged.alpha)") and cp.eval(CB + ".err") is None,
+      "a secret one is handed on, never compared")
+cp.execute("ComboFrame.ComboPoints[3].isFull = false; ComboFrame:ClearAllPoints();"
+           " ComboFrame:SetPoint('CENTER', UIParent, 'CENTER', 0, 0)")
+run(cp, 0.3)
+check(not cp.eval(CB + ".host.shown") and cp.eval("ComboFrame.ComboPoints[1].alpha") == 1,
+      "points another addon has moved off the portrait are left alone")
+cp.execute("ComboFrame:ClearAllPoints();"
+           " ComboFrame:SetPoint('CENTER', TargetFrame.TargetFrameContainer.Portrait, 'CENTER', 2, 2)")
+run(cp, 0.3)
+check(cp.eval(CB + ".host.shown") and cp.eval("ComboFrame.ComboPoints[1].alpha") == 0, "and taken again back on it")
+cp.execute("__settings.targetHealthHeight:SetValue(20); __settings.targetPowerHeight:SetValue(10)")
+run(cp, 0.5)
+check(all(cp.eval(f"ComboFrame.ComboPoints[{i}].alpha") == 1 for i in range(1, 6)),
+      "back at the game's heights, the game's dots are given back")
+check(not any("rror" in m for m in chat(cp)), "no errors")
+# The editor's target shows a rogue's, through its scenes and on a taller frame.
+ce = session("{ setupDone = true }", "__player.class = 'ROGUE'")
+ce.execute("SlashCmdList.SMOOTHANIMATEDBARS('')")
+EC = "__ns.Editor.State().ui.examples.frames.target.combo"
+lit = lambda: [bool(ce.eval(f"{EC}.points[{i}].isFull")) for i in range(1, 6)]
+check(ce.eval(EC + " ~= nil") and not ce.eval(EC + ".host.shown"), "a rogue's editor: combo points on the target, none lit to start with")
+ce.execute("__ns.Editor.State().ui.examples.frames.speed = 1")
+run(ce, 1.4)
+check(ce.eval(EC + ".host.shown") and lit() == [False] * 4 + [True], "the fight builds them up, the top dot lit first")
+run(ce, 2.0)
+check(lit() == [True] * 5, "to five")
+run(ce, 1.0)
+check(not ce.eval(EC + ".host.shown"), "and the finisher spends them")
+ce.execute("__ns.Editor.State().ui.examples.frames:SetScene('damage')")
+check(lit() == [False, False, True, True, True] and ce.eval(EC + ".host.shown"), "shown in the other scenes too")
+before = ce.eval(EC + ".points[1].scale")
+ce.execute("__settings.targetHealthHeight:SetValue(40); __settings.targetPowerHeight:SetValue(20)")
+run(ce, 0.2)
+grown = ce.eval("__ns.Editor.State().ui.examples.frames.target.tall.scale")
+check(abs(before - 0.6) < 1e-6 and grown > 1.05 and abs(ce.eval(EC + ".points[1].scale") - 0.6 * grown) < 1e-6
+      and abs(ce.eval(EC + ".host.points.CENTER.x") - 2 * grown) < 1e-6, "round the ring of a taller target, grown with it")
+ce.execute("__settings.targetHealth:SetValue(false); __settings.targetPower:SetValue(false);"
+           " __ns.Editor.State().ui.examples.frames:SetScene('damage')")
+check(not ce.eval(EC + ".host.shown"), "a target that is off rests without them")
+check(not any("rror" in m for m in chat(ce)), "no errors")
+co = session("{ setupDone = true }")
+co.execute("SlashCmdList.SMOOTHANIMATEDBARS('')")
+check(co.eval(EC + " == nil"), "other classes have none there")
+tf.execute("PlayerFrame.unit = 'vehicle'")
+run(tf, 0.3)
+check(not tf.eval(ST + ".player.shown") and tf.eval("PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.alpha") == 1
+      and tf.eval("PlayerFrame.PlayerFrameContainer.alpha") == 1
+      and not tf.eval("SmoothAnimatedBars.HasBar(" + OURS + ".health)"),
+      "in a vehicle the game's frame is given back whole")
+tf.execute("PlayerFrame.unit = 'player'")
+run(tf, 0.3)
+check(tf.eval(ST + ".player.shown") and tf.eval("SmoothAnimatedBars.HasBar(" + OURS + ".health)"), "and taken again after")
+tf.execute("__settings.playerHealthHeight:SetValue(20); __settings.playerPowerHeight:SetValue(10)")
+run(tf, 0.5)
+check(not tf.eval(ST + ".player.shown") and not tf.eval(OURS + ".shown") and tf.eval("PlayerFrame.PlayerFrameContent.PlayerFrameContentMain.alpha") == 1
+      and tf.eval("PlayerFrame.PlayerFrameContainer.alpha") == 1
+      and tf.eval("(select(2, __liquid(PlayerFrame.healthbar)))") > 0,
+      "back at the game's heights: ours hidden, the game's frame whole again, its own liquid back")
+check(not any("rror" in m for m in chat(tf)), "no errors")
+
+# The focus (the target's template and measurements), the pet and the targets of target (the small frames' art).
+sf = session("{ setupDone = true, focusHealthHeight = 28, petHealthHeight = 17, petPowerHeight = 9, "
+             "totHealthHeight = 15 }")
+run(sf, 0.5)
+check(sf.eval(ST + ".focus.shown") and sf.eval(ST + ".focus.f.points.BOTTOMLEFT.rel == FocusFrame")
+      and sf.eval(ST + ".focus.f.health.h") == 28 and sf.eval("FocusFrame.TargetFrameContainer.alpha") == 0
+      and sf.eval("SmoothAnimatedBars.HasBar(" + ST + ".focus.f.health)"),
+      "the focus takes the target's frame of ours, on FocusFrame, its bars handed over")
+check(not sf.eval(ST + ".target.shown") and not sf.eval(ST + ".player.shown"), "and only the frames asked for")
+check(sf.eval(ST + ".pet.shown") and sf.eval(ST + ".pet.f.points.TOPLEFT.rel == PetFrame")
+      and sf.eval(ST + ".pet.f.health.h") == 17 and sf.eval(ST + ".pet.f.power.h") == 9
+      and sf.eval(ST + ".pet.f.h") == 49 + 6 + 2 and sf.eval(ST + ".pet.f.tall ~= nil"),
+      "the pet's in the small frames' art, from the game's 11 and 7, growing down from under the player frame")
+check(sf.eval("PetFrameTexture.alpha") == 0 and sf.eval("PetFrameHealthBar.alpha") == 0 and sf.eval("PetName.alpha") == 0
+      and sf.eval(ST + ".pet.f.nameText.text") == "Wolf"
+      and sf.eval("(select(2, __liquid(" + ST + ".pet.f.health)))") > 0,
+      "the pet's art, bars and name faded, its name copied, the liquid in its taller bar")
+PETHIT = ST + ".pet.hit[2]"
+sf.execute("__fire('UNIT_COMBAT', 'pet', 'WOUND', 'CRITICAL', __secret(), 1); PetHitIndicator:SetText(__secret());"
+           " PetHitIndicator:SetAlpha(0.7); PetHitIndicator:Show()")
+run(sf, 0.2)
+check(sf.eval(PETHIT + ".shown") and abs(sf.eval(PETHIT + ":GetAlpha()") - 0.7) < 1e-9
+      and sf.eval(PETHIT + ".textHeight") == 45
+      and sf.eval(PETHIT + ".points.TOPLEFT.rel == " + ST + ".pet.f.portrait"),
+      "the pet's hit numbers from its portrait's corner, as the game's")
+check(sf.eval("PetHitIndicator:GetParent().alpha") == 0 and sf.eval("PetHitIndicator:GetAlpha()") == 0.7
+      and sf.eval("PetFrame.alpha") != 0,
+      "the game's hidden with the frame they share with the name, their own alpha the game's")
+sf.execute("PetHitIndicator:Hide()")
+check(sf.eval(ST + ".tot.shown") and sf.eval(ST + ".focustot.shown") and sf.eval(ST + ".tot.f.health.h") == 15
+      and sf.eval(ST + ".focustot.f.points.TOPLEFT.rel == FocusFrameToT")
+      and sf.eval("TargetFrameToT.FrameTexture.alpha") == 0,
+      "both targets of target follow the one setting")
+# The target of target's portrait follows its unit: no portrait event comes when the target picks a new target.
+sf.execute("""__portraits = {}
+    local set = SetPortraitTexture
+    SetPortraitTexture = function(tex, unit) __portraits[#__portraits + 1] = unit; return set(tex, unit) end""")
+sf.execute("__fire('UNIT_TARGET', 'target')")
+check("targettarget" in list(sf.eval("__portraits").values()),
+      "the target picking a new target redraws the target of target's portrait (seen in game: the one before's face)")
+sf.execute("__portraits = {}; __fire('PLAYER_FOCUS_CHANGED')")
+check("focustarget" in list(sf.eval("__portraits").values()), "and a new focus the focus's target of target's")
+sf.execute("__portraits = {}; TargetFrameToT.Name.text = 'Someone Else'")
+run(sf, 0.2)
+check("targettarget" in list(sf.eval("__portraits").values()), "and a new name on the game's frame, whatever was missed")
+sf.execute("__settings.petHealthHeight:SetValue(11); __settings.petPowerHeight:SetValue(7)")
+run(sf, 0.3)
+check(not sf.eval(ST + ".pet.shown") and sf.eval("PetFrameTexture.alpha") == 1 and sf.eval("PetFrameHealthBar.alpha") == 1,
+      "the pet back at the game's 11 and 7: the game's frame whole again")
+sf.execute("__ns.Editor.Open('pet')")
+PET = "__ns.Editor.State().ui"
+check(sf.eval(PET + ".pages.pet.sliders.petHealthHeight.slider:GetValue()") == 11
+      and sf.eval(PET + ".examples.pet.h") == 49,
+      "the Pet page's sliders start at the game's 11 and 7, its example in the small frames' own art")
+sf.execute(PET + ".pages.pet.sliders.petHealthHeight.slider:SetValue(19)")
+run(sf, 0.2)
+check(sf.eval(PET + ".examples.pet.h") == 57 and sf.eval(ST + ".pet.shown"),
+      "sliding it lays out the example and the real pet frame alike")
+check(not any("rror" in m for m in chat(sf)), "no errors")
+
+# The party: its members' pooled buttons, each with a frame of ours while it is in use.
+pf = session("{ setupDone = true, partyHealthHeight = 16, partyPowerHeight = 9 }")
+pf.execute("""
+    for i = 1, 2 do PartyFrame['MemberFrame' .. i]:Show() end
+    PartyFrame.MemberFrame3.unit, PartyFrame.MemberFrame4.unit = nil, nil
+    function __partyState(gf) return __ns.TallFrames.State().party[gf] end
+""")
+run(pf, 0.5)
+M1, M2 = "PartyFrame.MemberFrame1", "PartyFrame.MemberFrame2"
+check(pf.eval(f"__partyState({M1}).shown") and pf.eval(f"__partyState({M2}).shown")
+      and not pf.eval(f"__partyState(PartyFrame.MemberFrame3).shown"),
+      "each party member in the game's frames gets a frame of ours; an empty slot does not")
+S1 = f"__partyState({M1}).f"
+check(pf.eval(S1 + ".points.TOPLEFT.rel == " + M1) and pf.eval(S1 + ".health.h") == 16 and pf.eval(S1 + ".power.h") == 9
+      and pf.eval(S1 + ".h") == 53 + 6 + 2,
+      "growing down from the member's top, its bars as tall as asked from the game's 10 and 7")
+check(pf.eval("SmoothAnimatedBars.HasBar(" + S1 + ".health)") and pf.eval("(select(2, __liquid(" + S1 + ".health)))") > 0
+      and pf.eval(M1 + ".Texture.alpha") == 0 and pf.eval(M1 + ".HealthBarContainer.alpha") == 0
+      and pf.eval(M1 + ".Name.alpha") == 0 and pf.eval(S1 + ".nameText.text") == "Member1",
+      "its bars handed to the liquid, the game's art, bars and name faded, the name copied")
+check(pf.eval(f"__partyState({M1}).unit") == "party1", "for the member's own unit")
+# The game hands its buttons between places: the second button now shows party3.
+pf.execute(M2 + ".unit = 'party3'")
+run(pf, 0.3)
+check(pf.eval(f"__partyState({M2}).unit") == "party3" and pf.eval(f"__partyState({M2}).shown"),
+      "a button handed to another member follows its new unit")
+pf.execute(M1 + ".VehicleTexture:Show()")
+run(pf, 0.3)
+check(not pf.eval(f"__partyState({M1}).shown") and pf.eval(M1 + ".Texture.alpha") == 1
+      and pf.eval(M1 + ".HealthBarContainer.alpha") == 1, "a member in a vehicle gets the game's frame back")
+pf.execute(M1 + ".VehicleTexture:Hide(); " + M2 + ".unit = nil")
+run(pf, 0.3)
+check(pf.eval(f"__partyState({M1}).shown") and not pf.eval(f"__partyState({M2}).shown")
+      and pf.eval(M2 + ".Texture.alpha") == 1, "and a button left empty gives its frame back")
+pf.execute("__ns.Editor.Open('party')")
+ED = "__ns.Editor.State().ui"
+check(pf.eval(ED + ".pages.party.sliders.partyHealthHeight.slider.max") == 18
+      and pf.eval(ED + ".pages.party.sliders.partyPowerHeight.slider.max") == 11,
+      "the Party page's sliders keep within the game's 10 between members (+8 and +4)")
+check(pf.eval(ED + ".examples.party.members[1].health.h") == 16 and pf.eval(ED + ".examples.party.h") == 4 * 61 + 3 * 4,
+      "the stacked example's members are as tall, the stack laid out again round them")
+check(pf.eval(ED + ".examples.party:GetScale()") < 1, "and drawn smaller to stay on the screen")
+check(pf.eval("__ns.HealMarker.State() ~= nil and select(4, __ns.HealMarker.State())[" + S1 + ".health] ~= nil")
+      and pf.eval("select(4, __ns.HealMarker.State())[" + S1 + ".health].party")
+      and pf.eval(S1 + ".health.unit") == "party1",
+      "a taller member's health bar gets the party heal marker, for the member on it")
+check(not any("rror" in m for m in chat(pf)), "no errors")
+
+# What the game draws on its bars, faded with them: heal predictions, absorbs, the shield and Weakened Soul.
+ab = session("{ setupDone = true, playerHealthHeight = 30, playerPowerHeight = 14, petHealthHeight = 15 }",
+             "__player.class = 'PRIEST'")
+ab.execute("__spells[17] = { 'Power Word: Shield', 'Draws on the soul of the party member to shield them.' }")
+run(ab, 0.5)
+OH, GH = ST + ".player.f.health", "PlayerFrame.healthbar"
+for key in ("MyHealPredictionBar", "OtherHealPredictionBar", "HealAbsorbBar", "TotalAbsorbBar"):
+    check(ab.eval(f"{OH}.{key} ~= nil and {OH}.{key}.Fill ~= nil and not {OH}.{key}.shown"),
+          f"our taller health bar has a copy of the game's {key}, hidden while the game's is")
+check(ab.eval(ST + ".player.f.power.ManaCostPredictionBar ~= nil") and ab.eval(OH + ".OverAbsorbGlow ~= nil")
+      and ab.eval(OH + ".OverHealAbsorbGlow ~= nil"),
+      "and of the mana cost prediction on its power bar and the glows at the health bar's ends")
+check(ab.eval(ST + ".pet.f.health.MyHealPredictionBar ~= nil"),
+      "the pet's, which the game keeps on the frame only (global names), are found there")
+ab.execute(GH + ".TotalAbsorbBar:Show(); " + GH + ".OverAbsorbGlow:Show()")
+run(ab, 0.2)
+SEG = OH + ".TotalAbsorbBar"
+check(ab.eval(SEG + ".shown") and ab.eval(SEG + ".Fill.atlas") == "UI-HUD-UnitFrame-Player-PortraitOn-Bar-Health-Status",
+      "the game showing its absorb: ours shows, with the game's fill")
+check(ab.eval(SEG + ".box.points.TOPLEFT.rel == " + GH + ".TotalAbsorbBar.FillMask")
+      and ab.eval(SEG + ".box.points.BOTTOMRIGHT.rel == " + GH + ".TotalAbsorbBar.FillMask")
+      and ab.eval(SEG + ".box.points.TOPLEFT.y - " + SEG + ".box.points.BOTTOMRIGHT.y") == 30,
+      "laid on the game's own mask (as wide and as far along as the game makes it from the secret amount), "
+      "our bar's height")
+check(ab.eval(SEG + ".Fill.masks ~= nil and #" + SEG + ".Fill.masks") == 2
+      and ab.eval(SEG + ".TiledFillOverlay.file") == 5003 and ab.eval(SEG + ".TiledFillOverlay.horizTile"),
+      "its fill cut to that stretch and to the bar's slot, its lines tiled by their own size")
+check(ab.eval(OH + ".OverAbsorbGlow:GetParent().shown") and ab.eval(OH + ".OverAbsorbGlow.blend") == "ADD"
+      and ab.eval(OH + ".OverAbsorbGlow.points.TOPLEFT.rel == " + OH),
+      "the over-absorb glow shows at our bar's end, added light as the game's")
+ab.execute(GH + ".TotalAbsorbBar:Hide(); " + GH + ".OverAbsorbGlow:Hide(); "
+           + GH + ".MyHealPredictionBar.shown = __secret(true)")
+run(ab, 0.2)
+check(not ab.eval(SEG + ".shown") and not ab.eval(OH + ".OverAbsorbGlow:GetParent().shown"), "hidden again with the game's")
+check(ab.eval(OH + ".MyHealPredictionBar.shown") and ab.eval("issecretvalue(" + OH + ".MyHealPredictionBar.alpha)"),
+      "a segment whose shown state is secret: ours shows, faded by it")
+check(ab.eval("select(3, __ns.HealMarker.State())[" + OH + "] ~= nil")
+      and ab.eval("select(3, __ns.HealMarker.State())[" + OH + "].others")
+      and not ab.eval("select(3, __ns.HealMarker.State())[" + OH + "].spec.external"),
+      "our health bar gets the player's heal marker as the game frame's has it, others' heals too, not as another "
+      "addon's bar")
+check(ab.eval(OH + ".OverAbsorbGlow.masks ~= nil and " + OH + ".OverAbsorbGlow.masks[1] == " + OH + ".HealthBarMask"),
+      "the glows are cut by the bar's slot, as the game's are (most of one lies past the bar's end, over the art)")
+# Others' heals on the taller bar: the marker takes them over from our copy of the game's bar for them.
+ab.execute(GH + ".MyHealPredictionBar.shown = false; __incoming.player = { others = 90 }; "
+           + GH + ".OtherHealPredictionBar:Show(); __fire('UNIT_HEAL_PREDICTION', 'player')")
+run(ab, 0.3)
+TM = "select(3, __ns.HealMarker.State())[" + OH + "]"
+check(ab.eval(TM + ".others.pool.shown") and ab.eval(OH + ".OtherHealPredictionBar.Fill.alpha") == 0,
+      "others' heals on the taller bar: the marker's liquid shows, our copy of the game's bar for them hidden")
+ab.execute(GH + ".OtherHealPredictionBar.shown = __secret(true); __fire('UNIT_HEAL_PREDICTION', 'player')")
+run(ab, 0.3)
+check(ab.eval("issecretvalue(" + TM + ".others.pool.alpha)"),
+      "the game's answer secret: the marker fades by it, asked of the game's bar (our copy can only fade by it)")
+ab.execute(GH + ".OtherHealPredictionBar.shown = false; __incoming.player = nil; __fire('UNIT_HEAL_PREDICTION', 'player')")
+run(ab, 1)
+check(not ab.eval(TM + ".others.pool.shown"), "and goes when the game's bar does")
+# The shield and Weakened Soul follow the frame drawn in the game's place.
+ab.execute("__absorb.whole = 60; " + GH + ".TotalAbsorbBar:Show()")
+run(ab, 0.3)
+SHL = "__ns.Shield.State()"
+check(ab.eval(SHL + ".bar == " + OH) and ab.eval(SHL + ".clip.shown") and ab.eval(SHL + ".source == " + GH),
+      "a shield going up, as the game's absorb display says: drawn on our taller bar")
+check(ab.eval(SEG + ".Fill.alpha") == 0 and ab.eval(SEG + ".TiledFillOverlay.alpha") == 0,
+      "and the copy of the game's absorb hidden under it, as the game's is on its own bar")
+check(not ab.eval("__ns.Shield.State() == nil") and ab.eval("__ns.Soul.State().bar == " + OH), "Weakened Soul too")
+ab.execute("__settings.playerHealthHeight:SetValue(20); __settings.playerPowerHeight:SetValue(10)")
+run(ab, 0.5)
+check(ab.eval(SHL + ".bar == " + GH) and ab.eval(SHL + ".clip.shown") and ab.eval("__ns.Soul.State().bar == " + GH),
+      "back at the game's heights, the shield and Weakened Soul go back to the game's bar, still up")
+check(not any("rror" in m for m in chat(ab)), "no errors")
 
 print("== saved settings")
 lua3 = session("{ setupDone = true, playerPower = false, healthColor = 'gone', waves = false }")
@@ -1368,6 +2372,30 @@ pr = session("{ setupDone = true }", "__player.surname = 'Hootsman'; "
              "Enum.GameRule = { HardcoreRuleset = 1, RPRuleset = 2, PvPRuleset = 3 }; "
              "C_GameRules = { IsGameRuleActive = function(rule) return rule ~= 1 end }")
 check(pr.eval("__ns.Core.ProfileKey()") == "Testchar Hootsman - RP-PVP", "an RP-PvP ruleset too")
+# Since client build 71037 GetRealmName gives "": a character without a surname keeps its one saved profile, or
+# else takes the ruleset, never "Name - ".
+NO_REALM = ("__player.realm = ''; Enum.GameRule = { HardcoreRuleset = 1, RPRuleset = 2, PvPRuleset = 3 }; "
+            "C_GameRules = { IsGameRuleActive = function() return false end }")
+pr = session("{ setupDone = true, global = { healthColor = 'arcane' }, "
+             "profiles = { ['Testchar - Mockrealm'] = { healthColor = 'fel' }, ['Testchar - '] = {} }, "
+             "ownSettings = { ['Testchar - Mockrealm'] = true } }", NO_REALM)
+check(pr.eval("__ns.Core.ProfileKey()") == "Testchar - Mockrealm" and pr.eval(DB + ".healthColor") is None
+      and pr.eval("__ns.Core.db.healthColor") == "fel",
+      f"no realm: a character keeps its saved 'Name - Realm' profile ({pr.eval('__ns.Core.ProfileKey()')})")
+pr = session("{ setupDone = true }", NO_REALM)
+check(pr.eval("__ns.Core.ProfileKey()") == "Testchar - Normal", "no realm and no saved profile: keyed by the ruleset")
+pr = session("{ setupDone = true, profiles = { ['Testchar - A'] = {}, ['Testchar - B'] = {} } }", NO_REALM)
+check(pr.eval("__ns.Core.ProfileKey()") == "Testchar - Normal", "no realm and two saved profiles: neither is guessed")
+pr = session("{ setupDone = true, global = { healthColor = 'arcane' }, profiles = { ['Testchar - '] = { healthColor = 'fel' } }, "
+             "ownSettings = { ['Testchar - '] = true } }", NO_REALM)
+check(pr.eval("__ns.Core.ProfileKey()") == "Testchar - Normal" and pr.eval("__ns.Core.db.healthColor") == "fel"
+      and pr.eval(DB + ".ownSettings['Testchar - Normal']") is True and pr.eval(DB + ".profiles['Testchar - ']") is None
+      and pr.eval(DB + ".ownSettings['Testchar - ']") is None,
+      "settings made under 'Name - ' before this fix move to the ruleset's key, kept")
+pr = session("{ setupDone = true, global = { healthColor = 'arcane' }, profiles = { ['Testchar - Normal'] = { healthColor = 'fel' } }, "
+             "ownSettings = { ['Testchar - Normal'] = true } }")
+check(pr.eval("__ns.Core.ProfileKey()") == "Testchar - Normal" and pr.eval("__ns.Core.db.healthColor") == "fel",
+      "the realm readable again: a character keeps the settings it made while it was not")
 
 print("== setup wizard")
 wz = session("nil", "__combat = true")
@@ -1711,6 +2739,25 @@ TARGET_COPY = """(function()
     return false
 end)()"""
 check(dm.eval(TARGET_COPY), "its health text copied a level above it (the game's is under the raised liquid)")
+# Health Bar Text Forever: its own texts on the bar (CreateFontString on it), the game's faded to alpha 0. Reported: its
+# text under the raised liquid on the target frame alone.
+dm.execute("""local bar = TargetFrame.healthbar
+    __hbtf = bar:CreateFontString(nil, 'OVERLAY', 'TextStatusBarText')
+    __hbtf:SetPoint('CENTER', bar, 'CENTER'); __hbtf:SetText('87%'); __hbtf:Show()
+    bar.TextString:SetAlpha(0)""")
+run(dm, 0.2)
+OTHER_COPY = """(function()
+    local bar, found, extra = TargetFrame.healthbar, nil, 0
+    for _, r in ipairs(__regions) do
+        if r.kind == "FontString" and r.over == __hbtf then found = r end
+        if r.kind == "FontString" and r.over and r.over ~= __hbtf and r.over ~= bar.TextString
+            and r.parent == __ns.Bars.stateOf[bar].texts.frame and r.shown then extra = extra + 1 end
+    end
+    return found and found.shown and found.text == '87%' and found.parent.level == bar:GetFrameLevel() + 2
+        and extra == 0 and true or false
+end)()"""
+check(dm.eval(OTHER_COPY), "another addon's text on the bar (Health Bar Text Forever's) is copied over the raised liquid too, "
+      "and nothing else of the bar's")
 check(dm.eval("issecretvalue(__m().killBar.max)") and dm.eval("__m().killBar.value") == 90 and dm.eval("__m().window.shown")
       and dm.eval("__m().window.points.CENTER.rel == TargetFrame.TargetFrameContainer.Portrait")
       and dm.eval("__m().window.clipsChildren"),
@@ -2237,8 +3284,8 @@ hm.execute("__send(2061, 'Cast-4', ''); __fire('UNIT_SPELLCAST_START', 'player',
 run(hm, 0.3)
 check(hm.eval("__heal()") == renew() + 193, f"Flash Heal being cast on yourself: its lowest roll shows ({hm.eval('__heal()')})")
 OWN, OTHERS = "PlayerFrame.healthbar.MyHealPredictionBar.Fill.alpha", "PlayerFrame.healthbar.OtherHealPredictionBar.Fill.alpha"
-check(hm.eval(OWN) == 0 and hm.eval(OTHERS) == 1,
-      "the game's own prediction of your heals is hidden under the marker; others' heals keep theirs")
+check(hm.eval(OWN) == 0 and hm.eval(OTHERS) == 0,
+      "the game's predictions are hidden while the marker shows, yours and others' alike (the marker takes both over)")
 hm.execute("__fire('UNIT_SPELLCAST_INTERRUPTED', 'player', 'Cast-4', 2061)")
 run(hm, 0.3)
 check(hm.eval("__heal()") == renew(), "interrupted: gone")
@@ -2373,6 +3420,264 @@ check(any("Heal marker (mana)" in m for m in chat(fd)) and any("REST Drink" in m
 check(fd.eval("(__ns.Heals.parseRest('Restores 2148 health and 4410 mana over 30 sec.'))") == 2148
       and fd.eval("(__ns.Heals.parseRest('Heals the target for 32 over 12 sec.'))") is None,
       "food text read; a heal is not food")
+print("== other players' heals")
+# What the game predicts others will heal you for (the heal prediction calculator's amountFromOthers, secret), shown as a
+# liquid of its own after yours while the game shows its own bar for them, which the marker takes over.
+oh = session()
+oh.execute("""
+    function __m() return (__ns.HealMarker.State()) end
+    function __o() return __m().others end
+    __OTHERS = PlayerFrame.healthbar.OtherHealPredictionBar
+    function __heal_other(unit, amount, region)
+        __incoming[unit] = { others = amount }
+        if amount > 0 then region:Show() else region:Hide() end -- as the game does (UpdateFillBar)
+        __fire('UNIT_HEAL_PREDICTION', unit)
+    end
+""")
+run(oh, 0.3)
+check(oh.eval("__o() ~= nil") and not oh.eval("__m().clip.shown") and oh.eval("__o().themeKey") == "others",
+      "the player frame's marker has a liquid for others' heals, nothing shown while nobody heals you")
+oh.execute("__heal_other('player', 150, __OTHERS)")
+run(oh, 0.3)
+check(oh.eval("__m().clip.shown and __o().pool.shown") and oh.eval("issecretvalue(__o().run.value)")
+      and oh.eval("__o().run.max") is not None,
+      "a heal another player is casting on you: their liquid shows, laid out by the game's secret amount")
+check(oh.eval("__OTHERS.Fill.alpha") == 0 and oh.eval("PlayerFrame.healthbar.MyHealPredictionBar.Fill.alpha") == 0,
+      "and the game's bar for others' heals is taken over (transparent) while it shows")
+check(oh.eval("""(function()
+    local d = __o()
+    local motes = {}
+    for _, mote in ipairs(d.liquid.motes) do motes[mote.tex] = true end
+    for _, t in ipairs(d.liquid.textures) do
+        if not motes[t] and d.liquid.drawLayers[t][1] == "ARTWORK" and t.layer ~= "BORDER" then return false end
+    end
+    return d.seam ~= nil and d.seam.mover.shown
+end)()"""), "drawn in BORDER, under your heal liquids' ARTWORK, with a seam of the health's front over its start")
+oh.execute("__heal_other('player', 0, __OTHERS)")
+run(oh, 0.2)
+lingered = oh.eval("__o().pool.shown")
+run(oh, 0.6)
+check(lingered and not oh.eval("__o().pool.shown") and not oh.eval("__m().clip.shown")
+      and oh.eval("__OTHERS.Fill.alpha") == 1,
+      "the heal landed: their liquid drains into the health for a moment, then the game's bar is given back")
+oh.execute("""__OTHERS.IsShown = function() return __secret(true) end
+    __incoming.player = { others = 90 }
+    __fire('UNIT_HEAL_PREDICTION', 'player')""")
+run(oh, 0.3)
+check(oh.eval("__o().pool.shown") and oh.eval("issecretvalue(__o().pool.alpha)"),
+      "where the game's answer is secret, their liquid shows faded by it (SetAlphaFromBoolean), never compared")
+oh.execute("__OTHERS.IsShown = nil; __OTHERS:Hide(); __incoming.player = nil")
+run(oh, 0.8)
+check(not oh.eval("__o().pool.shown"), "and goes with it")
+# The calculator giving nothing while your own Renew shows: the game's bar for others' heals is left to show them.
+oh.execute("""__udhp = UnitGetDetailedHealPrediction
+    UnitGetDetailedHealPrediction = function() error("no prediction") end
+    __spells[139] = { 'Renew', 'Heals the target of 830 damage over 15 sec.' }
+    __fire('UNIT_SPELLCAST_SENT', 'player', 'Testchar', 'Cast-O1', 139)
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'player', 'Cast-O1', 139)
+    __OTHERS:Show()""")
+run(oh, 0.3)
+check(oh.eval("__m().clip.shown") and not oh.eval("__o().pool.shown") and oh.eval("__OTHERS.Fill.alpha") == 1,
+      "the calculator giving no answer: with your own heal showing, the game's bar for others' heals is left showing")
+oh.execute("UnitGetDetailedHealPrediction = __udhp; __OTHERS:Hide(); __fire('PLAYER_DEAD')")
+run(oh, 2)
+check(oh.eval("(__ns.Heals.Player())") == 0 and not oh.eval("__m().clip.shown"), "(your Renew gone)")
+# A party member, their marker resting until the game says heals on them changed.
+oh.execute("""
+    __units.party1 = { isOtherPlayer = true, class = 'MAGE', name = 'Alys', guid = 'Player-1-00000002' }
+    local f = PartyFrame.MemberFrame1
+    for _, b in ipairs({ f.HealthBarContainer.HealthBar, f.ManaBar }) do b:SetMinMaxValues(0, __secret()); b:SetValue(__secret()) end
+    f:Show()
+    __fire('GROUP_ROSTER_UPDATE')
+    __PBAR = f.HealthBarContainer.HealthBar
+    function __pm() return select(4, __ns.HealMarker.State())[__PBAR] end
+""")
+run(oh, 1.3)
+oh.execute("__heal_other('party1', 120, __PBAR.OtherHealPredictionBar)")
+run(oh, 0.3)
+check(oh.eval("__pm().clip.shown and __pm().others.pool.shown") and oh.eval("__PBAR.OtherHealPredictionBar.Fill.alpha") == 0,
+      "another player healing a party member: their marker wakes and shows it, the game's bar taken over")
+oh.execute("__heal_other('party1', 0, __PBAR.OtherHealPredictionBar)")
+run(oh, 0.8)
+check(not oh.eval("__pm().clip.shown") and oh.eval("__PBAR.OtherHealPredictionBar.Fill.alpha") == 1
+      and oh.eval("__pm().othersWake") is None, "and rests again after, no longer woken")
+# Their look by who is casting: the amounts are secret, so group members' heal casts say whose heals they are.
+oh.execute("""
+    __units.party2 = { isOtherPlayer = true, class = 'PRIEST', name = 'Pria', guid = 'Player-1-00000003' }
+    __units.party3 = { isOtherPlayer = true, class = 'DRUID', name = 'Drue', guid = 'Player-1-00000004' }
+    __spells[2061] = { 'Flash Heal', 'Heals a friendly target for 193 to 237.' }
+    __spells[585] = { 'Smite', 'Smite an enemy for 15 to 20 Holy damage.' }
+    __spells[8936] = { 'Regrowth', 'Heals a friendly target for 93 to 107 and another 98 over 21 sec.' }
+""")
+oh.execute("__fire('UNIT_SPELLCAST_START', 'party2', 'Cast-P1', 585)")
+oh.execute("__heal_other('party1', 120, __PBAR.OtherHealPredictionBar)")
+run(oh, 0.3)
+check(oh.eval("__pm().others.pool.shown") and oh.eval("__pm().others.themeKey") == "others",
+      "others' heals with no heal being cast (a priest's Smite is no heal): the shared silvery teal")
+oh.execute("__fire('UNIT_SPELLCAST_START', 'party2', 'Cast-P2', 2061)")
+run(oh, 0.2)
+check(oh.eval("__pm().others.themeKey") == "holy", "a priest casting a heal: others' heals take the Holy look")
+oh.execute("__fire('UNIT_SPELLCAST_START', 'party3', 'Cast-D1', 8936)")
+run(oh, 0.2)
+check(oh.eval("__pm().others.themeKey") == "others", "a druid healing too: mixed, so the shared look again")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party2', 'Cast-P2', 2061)")
+run(oh, 0.2)
+check(oh.eval("__pm().others.themeKey") == "others", "the priest's cast just ended: kept a moment, while its heal lands")
+run(oh, 0.6)
+check(oh.eval("__pm().others.themeKey") == "nature", "then the druid's, still coming: Nature")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party3', 'Cast-D1', 8936); __heal_other('party1', 0, __PBAR.OtherHealPredictionBar)")
+run(oh, 0.2)
+check(oh.eval("__pm().others.themeKey") == "nature", "the heal landed: the liquid keeps its look as it drains")
+run(oh, 0.8)
+# A paladin's Holy Light on another class's client: no text until the client loads it (seen in game: the shared look).
+oh.execute("""
+    __units.party2 = { isOtherPlayer = true, class = 'PALADIN', name = 'Pala', guid = 'Player-1-00000003' }
+    __spells[635] = { 'Holy Light', '', helpful = true }
+    __spells[1022] = { 'Blessing', '' }
+    __fire('UNIT_SPELLCAST_START', 'party2', 'Cast-L1', 635)
+""")
+oh.execute("__heal_other('party1', 120, __PBAR.OtherHealPredictionBar)")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "holy" and oh.eval("__spellLoads[635]") == 1,
+      "a heal whose text the client has not loaded yet: taken as a heal as the game calls it helpful, Holy for a "
+      "paladin, and its text asked for")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party2', 'Cast-L1', 635); __fire('UNIT_SPELLCAST_START', 'party2', 'Cast-L2', 1022)")
+oh.execute("__heal_other('party1', 0, __PBAR.OtherHealPredictionBar)")
+run(oh, 1)
+casts = [m for m in oh.eval("__ns.HealMarker.Debug()").values() if m.startswith("Group cast:")]
+check(any("party2 cast 635: helpful, holy at anyone" in m for m in casts) and any("party2 cast 1022: no text" in m for m in casts),
+      "/sab heals lists the group's casts and what was read of each")
+# Whose heal it is, by the caster's target where the game says.
+oh.execute("""__units.party3 = { isOtherPlayer = true, class = 'DRUID', name = 'Drue', guid = 'Player-1-00000004' }
+    __unitTargets.party3 = 'party2'
+    __fire('UNIT_SPELLCAST_START', 'party3', 'Cast-D2', 8936)""")
+oh.execute("__heal_other('party1', 120, __PBAR.OtherHealPredictionBar)")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "others",
+      "a druid healing another member: not this one's (heals still coming here that no cast accounts for: shared look)")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party3', 'Cast-D2', 8936); __unitTargets.party3 = 'party1'; "
+           "__fire('UNIT_SPELLCAST_START', 'party3', 'Cast-D3', 8936)")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "nature", "the druid healing this member: Nature")
+# A cast whose end never comes (a loading screen, the caster out of sight) is over after CAST_MAX.
+run(oh, 10.5)
+check(oh.eval("__pm().others.themeKey") == "others", "a cast whose end was never seen is let go after a while")
+oh.execute("__heal_other('party1', 0, __PBAR.OtherHealPredictionBar); __unitTargets.party3 = nil")
+run(oh, 1)
+# The player's own raid token: their heals are their own, whatever UnitIsUnit answers.
+oh.execute("""__units.raid4 = { isMe = true, class = 'PRIEST' }
+    __spells[2050] = { 'Lesser Heal', 'Heals a friendly target for 47 to 58.' }
+    local isUnit = UnitIsUnit
+    UnitIsUnit = function(a, b) if a == 'raid4' then return __secret(true) end return isUnit(a, b) end
+    __fire('UNIT_SPELLCAST_START', 'raid4', 'Cast-M1', 2050)
+    UnitIsUnit = isUnit""")
+check(not any("raid4" in m for m in oh.eval("__ns.HealMarker.Debug()").values()),
+      "the player's own raid token (UnitIsUnit secret, known by GUID) is not taken for another healer")
+oh.execute("__fire('UNIT_HEAL_PREDICTION', 'nameplate1'); __fire('UNIT_HEAL_PREDICTION', 'target')")
+check(oh.eval("__pm().othersWake") is None, "heals changing on a nameplate or the target wake no group marker")
+oh.execute("__PBAR:Hide(); __fire('UNIT_HEAL_PREDICTION', 'party1')")
+woken = oh.eval("__pm().othersWake")
+run(oh, 0.3)
+check(woken and oh.eval("__pm().othersWake") is None and not oh.eval("__pm().clip.shown"),
+      "a hidden party bar woken by others' heals rests again at once")
+oh.execute("__PBAR:Show()")
+run(oh, 0.3)
+debug = [m for m in oh.eval("__ns.HealMarker.Debug()").values() if "(health)" in m]
+check(debug and "others' heals: game bar hidden, calculator secret" in debug[0],
+      "/sab heals says what the game shows of others' heals")
+# A raid-style frame: their liquid under the player's in BACKGROUND, over the button's background.
+oh.execute("""
+    local f = CreateFrame("Button", "CompactPartyFrameMember2", UIParent)
+    f.w, f.h, f.unit, f.displayedUnit = 98, 44, 'party1', 'party1'
+    f.healthBar = CreateFrame("StatusBar", "CompactPartyFrameMember2HealthBar", f)
+    f.healthBar.w, f.healthBar.h = 96, 42
+    f.healthBar:SetMinMaxValues(0, __secret()); f.healthBar:SetValue(__secret())
+    f.myHealPrediction = f:CreateTexture(nil, "BORDER", nil, 5)
+    f.otherHealPrediction = f:CreateTexture(nil, "BORDER", nil, 5)
+    f.otherHealPrediction:Hide()
+    f:Show()
+    function __rm() return select(4, __ns.HealMarker.State())[f.healthBar] end
+""")
+oh.execute("__settings.raidHealth:SetValue(true)")
+run(oh, 1.3)
+oh.execute("__heal_other('party1', 120, CompactPartyFrameMember2.otherHealPrediction)")
+run(oh, 0.3)
+check(oh.eval("""(function()
+    local d = __rm().others
+    if not (d and d.pool.shown) or CompactPartyFrameMember2.otherHealPrediction.alpha ~= 0 then return false end
+    for _, t in ipairs(d.liquid.textures) do
+        local layer = d.liquid.drawLayers[t][1]
+        if layer == "ARTWORK" and (t.layer ~= "BACKGROUND" or t.sub < 1 or t.sub > 5) then return false end
+        if not (t.masks and t.masks[1]) then return false end
+    end
+    return d.seam == nil
+end)()"""), "on a raid-style frame: BACKGROUND 1..5 under your heal's front and over the button's background, cut by "
+      "masks, no seam, the button's own bar taken over")
+check(not any("Error" in m for m in chat(oh)), "no errors")
+print("== heals in other languages")
+# Forever's own text for its heals, bandages, food and drink in every language (Wowhead's tooltip API, dataEnv=16), each
+# read as the English text of the same spell is (heal_language_cases.json).
+with open(os.path.join(HERE, "heal_language_cases.json"), encoding="utf-8") as f:
+    HEAL_CASES = json.load(f)
+wrong = []
+for case in HEAL_CASES:
+    fd.globals()["__desc"] = case["desc"]
+    heal = fd.eval("{ __ns.Heals.readHeal(__desc) }")
+    rest = fd.eval("{ __ns.Heals.readRest(__desc) }")
+    got_heal = [heal[i] for i in range(1, 4)]
+    got_rest = [rest[i] for i in range(1, 5)]
+    got_heal = got_heal if any(v is not None for v in got_heal) else None
+    got_rest = got_rest if any(v is not None for v in got_rest) else None
+    if got_heal != case["heal"] or got_rest != case["rest"]:
+        wrong.append(f"{case['label']}: {got_heal} / {got_rest}, wanted {case['heal']} / {case['rest']}")
+check(not wrong, f"Forever's heal, food and drink text in every language, and spells that are none (damage over time,"
+      f" health drains and costs, Lightwell, potions): {len(HEAL_CASES)} cases"
+      + "".join("\n         " + w for w in wrong[:20]))
+check(fd.eval("(__ns.Heals.readHeal('Heals 66 damage over 6 sec.'))") == 66
+      and fd.eval("(__ns.Heals.readHeal('Rend 830\\194\\160points de vie à la cible en 15\\194\\160sec.'))") == 830,
+      "non-breaking spaces read as spaces")
+# The client writes thousands separators Wowhead leaves out (reported: Holy Light rank 8, 1,177 to 1,309, showed nothing).
+fd.execute("""
+    __hl = { __ns.Heals.readHeal('Heals a friendly target for 1,177 to 1,309.') }
+    __hot = { __ns.Heals.readHeal('Heals 1,104 damage over 8 sec.') }
+    __rest = { __ns.Heals.readRest('Restores 2,148 health and 4,200 mana over 30 sec. Must remain seated while eating.') }
+""")
+check(fd.eval("__hl[3]") == 1177 and fd.eval("__hl[1]") is None, "a direct heal over 999 written with a comma reads")
+check(fd.eval("__hot[1]") == 1104 and fd.eval("__hot[2]") == 8, "a heal over time over 999 written with a comma reads")
+check(fd.eval("__rest[1]") == 2148 and fd.eval("__rest[2]") == 4200 and fd.eval("__rest[3]") == 30,
+      "food and drink over 999 written with commas read")
+# Other languages' separators (a review found German "1.177" read as 177), every group of a long number, and the DoTs.
+fd.execute("""
+    __de = { __ns.Heals.readHeal('Heilt ein befreundetes Ziel um 1.177 bis 1.309.') }
+    __dehot = { __ns.Heals.readHeal('Heilt das Ziel 15 Sek. lang um 1.830 Schadenspunkt(e).') }
+    __derest = { __ns.Heals.readRest('Stellt im Verlauf von 30 Sek. 2.148 Punkt(e) Gesundheit wieder her. Ihr müsst beim Essen sitzen bleiben.') }
+    __fr = { __ns.Heals.readHeal('Rend 1\\194\\160177 à 1\\194\\160309\\194\\160points de vie à une cible alliée.') }
+    __big = { __ns.Heals.readHeal('Heals a friendly target for 1,234,567 to 1,300,000.') }
+    __dot = { __ns.Dots.parseDot('Corrupts the target, causing 1,234 Shadow damage over 18 sec.') }
+""")
+check(fd.eval("__de[3]") == 1177, "a German direct heal over 999 (1.177) reads")
+check(fd.eval("__dehot[1]") == 1830 and fd.eval("__dehot[2]") == 15, "a German heal over time over 999 reads")
+check(fd.eval("__derest[1]") == 2148, "German food over 999 reads")
+check(fd.eval("__fr[3]") == 1177, "a French direct heal over 999 (1 177, non-breaking) reads")
+check(fd.eval("__big[3]") == 1234567, "every thousands group of a long number is joined")
+check(fd.eval("__dot[1]") == 1234, "a DoT over 999 written with a comma reads")
+fd.execute("""
+    __units.party1 = { isOtherPlayer = true, class = 'MAGE', power = 0, name = 'Alys', guid = 'Player-1-00000002' }
+    __spells[139] = { 'Rénovation', 'Rend 830 points de vie à la cible en 15 sec.' }
+    __spells[2061] = { 'Soins rapides', 'Rend 184 à 223 points de vie à une cible alliée.' }
+    __spells[9998] = { 'Chose étrange', 'Fait 12 choses étranges.' }
+    __fire('UNIT_SPELLCAST_SENT', 'player', 'Alys', 'Cast-F1', 139)
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'player', 'Cast-F1', 139)
+    __fire('UNIT_SPELLCAST_SENT', 'player', '', 'Cast-F2', 2061)
+    __fire('UNIT_SPELLCAST_START', 'player', 'Cast-F2', 2061)
+    __fire('UNIT_SPELLCAST_SENT', 'player', '', 'Cast-F3', 9998)
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'player', 'Cast-F3', 9998)
+""")
+check(fd.eval("(__ns.Heals.For('party1'))") == 830 and fd.eval("(__ns.Heals.Player())") == 184,
+      "on a French client: a Renew on a party member and a Flash Heal cast on yourself, read and shown")
+check(any("UNREAD Chose étrange" in m for m in fd.eval("__ns.Heals.Debug(40)").values()),
+      "French text nothing reads goes to /sab heals, to teach the readers")
+fd.execute("__fire('UNIT_SPELLCAST_STOP', 'player', 'Cast-F2', 2061); __fire('UNIT_SPELLCAST_FAILED', 'player', 'Cast-F2', 2061)")
 print("== a meal's buff")
 FED_FOOD = "Restores 61 health over 18 sec. Must remain seated while eating. If you spend at least 10 seconds eating you will become well fed and gain 4 Stamina for 15 min."
 mb = session("{ setupDone = true }", "__player.class = 'DRUID'; __player.power = 0")
@@ -2751,6 +4056,151 @@ dd.execute("__mob(6); __comboPoints = 5; __cast(1079, 'Cast-8'); __fire('UNIT_CO
 run(dd, 0.6)
 check(dd.eval("__total()") == 0 and "it missed" in dd.eval("__log()"),
       "a Rip that kept its combo points missed: it stays dropped")
+# Garrote opens from stealth and starts the white swings with it: a swing's miss in that instant dropped Garrotes that
+# had landed (reported by a player: Garrote never showed). A builder that landed gained its point.
+dd.execute("""__spells[703] = { 'Garrote', 'Garrote the enemy, causing 144 damage over 18 sec, increased by your Attack '
+        .. 'Power.  Must be stealthed and behind the target.  Awards 1 combo point.' }
+    __mob(7); __comboPoints = 0; __cast(703, 'Cast-9'); __fire('UNIT_COMBAT', 'target', 'MISS', '', 0, 1)""")
+run(dd, 0.05)
+check(dd.eval("__total()") == 0, "a Garrote with a white swing's miss right after it is dropped at first")
+dd.execute("__comboPoints = 1")
+run(dd, 0.6)
+check(dd.eval("__total()") == 144 and "awarded: it landed, restored" in dd.eval("__log()"),
+      f"its combo point came, so it landed: it's put back ({dd.eval('__total()')})")
+dd.execute("__mob(8); __comboPoints = 0; __cast(703, 'Cast-10'); __fire('UNIT_COMBAT', 'target', 'MISS', '', 0, 1)")
+run(dd, 0.6)
+check(dd.eval("__total()") == 0 and dd.eval("__log()").count("it missed") == 2,
+      "a Garrote that gained no point missed: it stays dropped")
+dd.execute("__mob(9); __comboPoints = 0; __cast(703, 'Cast-11')")
+run(dd, 0.6)
+check(dd.eval("__total()") == 144, "a Garrote with no miss after it shows as before")
+dd.execute("__mob(0); __comboPoints = 5; __cast(703, 'Cast-12'); __fire('UNIT_COMBAT', 'target', 'MISS', '', 0, 1)")
+run(dd, 0.6)
+check(dd.eval("__total()") == 0 and "already 5 points, can't tell, stays dropped" in dd.eval("__log()"),
+      "a Garrote cast at five combo points can't be told by them: it stays dropped, and /sab dots says why")
+
+# Ported from DoesItDie 0.10.x.
+# Immolation Trap in combat: its first tick's amount is hidden there, and only a readable amount sprang it.
+dd.execute("""__spells[13795] = { 'Immolation Trap', 'Place a fire trap that will burn the first enemy to approach for '
+        .. '105 Fire damage over 15 sec.  Trap will exist for 1 min.' }
+    __mob(11); __combat = true; __cast(13795, 'Cast-20')""")
+run(dd, 4)  # a mob walks in, and the first tick comes an interval later
+# Before it, a mob's Fire spell lands on the hunter (UNIT_COMBAT comes for the player too): not the trap.
+dd.execute("__fire('UNIT_COMBAT', 'player', 'WOUND', '', __secret(), 4)")
+run(dd, 0.1)
+check("sprung on player" not in dd.eval("__log()"),
+      "a Fire hit on the player while Immolation Trap is armed does not spring it there")
+dd.execute("__fire('UNIT_COMBAT', 'target', 'WOUND', '', __secret(), 4)")
+run(dd, 0.1)
+check(dd.eval("__total()") == 84 and "TRAP Immolation Trap sprung on target (amount hidden)" in dd.eval("__log()"),
+      f"Immolation Trap springs on a Fire hit with its amount hidden, as in combat: four ticks of 21 left "
+      f"({dd.eval('__total()')})")
+
+# Lacerate stacks for a druid: a recast is one more application on the running beat, not a new schedule.
+dd.execute("""__player.class = 'DRUID'
+    __spells[1328617] = { 'Lacerate', 'Lacerates the enemy for 20 damage and an additional 75 damage over 15 sec.  '
+        .. 'Stacks up to 5 times.' }
+    __mob(12); __cast(1328617, 'Cast-21')""")
+run(dd, 0.1)
+one = dd.eval("__total()")
+run(dd, 1.4)
+dd.execute("__cast(1328617, 'Cast-22')")
+run(dd, 0.1)
+check(dd.eval("__total()") == 150 and "stack 2 (ticks kept on the beat, next at +1.5s)" in dd.eval("__log()"),
+      f"a druid's second Lacerate is a second stack on the first's beat: twice the damage to come ({one} then "
+      f"{dd.eval('__total()')})")
+# A recast just after a tick was due, with that tick landing a moment later: it is the new stack's first, not nobody's.
+dd.execute("__mob(18); __cast(1328617, 'Cast-29')")
+run(dd, 3.02)
+dd.execute("__cast(1328617, 'Cast-30')")
+run(dd, 0.04)
+dd.execute("__fire('UNIT_COMBAT', 'target', 'WOUND', '', __secret(), 1)")
+run(dd, 0.05)
+check("TICK Lacerate (amount hidden) on target (tick 1/5)" in dd.eval("__log()"),
+      "a Lacerate tick landing just after a recast is the new stack's first tick, not lost between the two")
+dd.execute("__mob(19); __cast(1328617, 'Cast-31')")
+run(dd, 15.2)  # ran out at 15, still on the books until housekeep drops it at 15.45 (found in review)
+dd.execute("__cast(1328617, 'Cast-32')")
+run(dd, 0.1)
+check(dd.eval("__total()") == 75,
+      f"a Lacerate that ran out isn't stacked onto: the recast starts again at one stack, not two ({dd.eval('__total()')})")
+dd.execute("__player.class = 'PALADIN'")
+
+# The pet's Scorpid Poison: its casts never reached the tracking.
+dd.execute("""__spells[24583] = { 'Scorpid Poison', 'Stings the target, causing 10 Nature damage over 10 sec.  Stacks '
+        .. 'up to 5 times.' }
+    __mob(13)
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'pet', 'Cast-23', 24583); __fire('UNIT_SPELLCAST_SUCCEEDED', 'pet', 'Cast-24', 24583)""")
+run(dd, 0.1)
+check(dd.eval("__total()") == 20 and "PETDOT Scorpid Poison (id 24583): stacks 2/5" in dd.eval("__log()"),
+      f"the pet's Scorpid Poison is tracked on its target, two casts two stacks ({dd.eval('__total()')})")
+
+# Sizes learned under the old reading of "1,140" (read as 140) are forgotten once, on that spell's first cast.
+dd.execute("""__spells[10894] = { "Shadow Word: Pain", 'A word of darkness that causes 1,140 Shadow damage over 24 sec.' }
+    SmoothAnimatedBarsDB.dotTicks[10894] = 23; SmoothAnimatedBarsDB.dotTickWeights[10894] = 6
+    __mob(14); __cast(10894, 'Cast-25')""")
+run(dd, 0.1)
+check(dd.eval("SmoothAnimatedBarsDB.dotTicks[10894]") is None and dd.eval("__total()") == 1140
+      and "forgot sizes learned under the old reading" in dd.eval("__log()"),
+      f"a spell whose tooltip now reads over 999 forgets the size learned when it was misread ({dd.eval('__total()')})")
+dd.execute("SmoothAnimatedBarsDB.dotTicks[10894] = 200; __mob(15); __cast(10894, 'Cast-26')")
+run(dd, 0.1)
+check(dd.eval("SmoothAnimatedBarsDB.dotTicks[10894]") == 200, "and only once: what it learns after stays")
+dd.execute("SmoothAnimatedBarsDB.dotTicks[10894] = nil; __combat = false; __fire('PLAYER_REGEN_ENABLED')")
+run(dd, 0.7)
+
+# An avoided cast dealt nothing: it no longer stops the fight teaching its spell, and its upfront hit isn't taken off.
+dd.execute("""__spells[1822] = { 'Rake', 'Rakes the target for 20 damage and an additional 30 damage over 9 sec.  Awards 1 '
+        .. 'combo point.' }
+    __meter.spells = nil
+    __mob(16); __combat = true; __comboPoints = 0; __cast(1822, 'Cast-27'); __fire('UNIT_COMBAT', 'target', 'DODGE', '', 0, 1)""")
+run(dd, 0.6)
+dd.execute("__mob(17); __cast(1822, 'Cast-28')")
+for _ in range(3):
+    run(dd, 3)
+    dd.execute("__fire('UNIT_COMBAT', 'target', 'WOUND', '', __secret(), 1)")
+dd.execute("""__meter.spells = { { spellID = 1822, totalAmount = 50 } }
+    __combat = false; __fire('PLAYER_REGEN_ENABLED')""")
+run(dd, 0.7)
+check(dd.eval("SmoothAnimatedBarsDB.dotTicks[1822]") == 10
+      and "LEARN Rake: meter 50 over 3 tick(s) minus upfront hit = 10.0 per tick" in dd.eval("__log()"),
+      f"a dodged Rake doesn't stop the fight teaching Rake, and only the Rake that landed has its upfront hit taken off: "
+      f"(50 - 20) / 3 = 10 ({dd.eval('SmoothAnimatedBarsDB.dotTicks[1822]')})")
+# A bleed dropped for a miss that may have been a white swing's (no combo points to say) may have landed and ticked
+# unseen: the meter would hold damage the tally doesn't, so that fight still teaches it nothing.
+dd.execute("""__spells[772] = { 'Rend', 'Wounds the target causing them to bleed for 15 damage over 9 sec.' }
+    __meter.spells = nil
+    __mob(20); __combat = true; __cast(772, 'Cast-33'); __fire('UNIT_COMBAT', 'target', 'PARRY', '', 0, 1)""")
+run(dd, 0.3)
+dd.execute("__mob(21); __cast(772, 'Cast-34')")
+for _ in range(3):
+    run(dd, 3)
+    dd.execute("__fire('UNIT_COMBAT', 'target', 'WOUND', '', __secret(), 1)")
+dd.execute("""__meter.spells = { { spellID = 772, totalAmount = 30 } }
+    __combat = false; __fire('PLAYER_REGEN_ENABLED')""")
+run(dd, 0.7)
+check(dd.eval("SmoothAnimatedBarsDB.dotTicks[772]") is None and "LEARN Rend skipped: a cast was dropped for an avoid"
+      in dd.eval("__log()"), "a Rend dropped for a parry that may have been a white swing's still keeps that fight from "
+      "teaching Rend (it may have ticked unseen)")
+# The same for a Lacerate stack: dropped, it carries the earlier stacks' ticks, so "never ticked" didn't catch it and a
+# fight where it landed after all taught twice the real tick (found in review).
+dd.execute("""__player.class = 'DRUID'; __meter.spells = nil
+    __mob(22); __combat = true; __cast(1328617, 'Cast-35')""")
+for _ in range(2):
+    run(dd, 3)
+    dd.execute("__fire('UNIT_COMBAT', 'target', 'WOUND', '', __secret(), 1)")
+run(dd, 0.5)
+dd.execute("__cast(1328617, 'Cast-36'); __fire('UNIT_COMBAT', 'target', 'MISS', '', 0, 1)")
+for _ in range(3):
+    run(dd, 3)
+    dd.execute("__fire('UNIT_COMBAT', 'target', 'WOUND', '', __secret(), 1)")
+dd.execute("""__meter.spells = { { spellID = 1328617, totalAmount = 190 } }
+    __combat = false; __fire('PLAYER_REGEN_ENABLED')""")
+run(dd, 0.7)
+check(dd.eval("SmoothAnimatedBarsDB.dotTicks[1328617]") is None
+      and "LEARN Lacerate skipped: a cast was dropped for an avoid" in dd.eval("__log()"),
+      "a Lacerate stack dropped for a miss that may have been a white swing's keeps that fight from teaching Lacerate")
+dd.execute("__player.class = 'PALADIN'")
 check(not any("Error" in m for m in chat(dd)), "no errors")
 
 print("== shield")
@@ -3030,6 +4480,48 @@ ws.execute("__fire('UNIT_SPELLCAST_SENT', 'player', UnitName('player'), 'Cast-21
 run(ws, 0.2)
 check(ws.eval(WS + ".endAt") is not None, "and your shield on yourself starts it")
 check(not any("Error" in m for m in chat(ws)), "no errors (health and the shield stayed secret)")
+
+print("== /sab tall (taller bars test)")
+tall = session()
+run(tall, 0.5)
+tall.execute("SlashCmdList.SMOOTHANIMATEDBARS('tall 34 14')")
+tall.execute("""
+    function __tallHolder()
+        local found
+        for _, f in ipairs(__frames) do if f.player and f.target and f.bars then found = f end end
+        return found
+    end
+    -- The frame art's slices: textures showing the art atlas's file (its slices are cut from the file by coordinates).
+    function __slices(f)
+        local file = C_Texture.GetAtlasInfo('UI-HUD-UnitFrame-' .. (f == __tallHolder().target and 'Target' or 'Player')
+            .. '-PortraitOn').file
+        local n, tc = 0, 0
+        for _, r in ipairs(__regions) do
+            if r.parent == f and r.kind == 'Texture' and r.file == file and r.shown then
+                n = n + 1
+                if r.tc then tc = tc + 1 end
+            end
+        end
+        return n, tc
+    end
+""")
+run(tall, 0.5)
+check(tall.eval("__tallHolder().player.health.h") == 34 and tall.eval("__tallHolder().player.power.h") == 14
+      and tall.eval("__tallHolder().target.health.h") == 34 and tall.eval("__tallHolder().player.h") == 118,
+      "the frames' bars are as tall as asked, the frame grown by both")
+n, tc = tall.eval("__slices(__tallHolder().player)")
+check(n > 10 and tc == n, f"the art is slices of the game's atlas, each its file cut with texture coordinates ({tc} of {n})")
+check(tall.eval("(select(2, __liquid(__tallHolder().player.health)))") > 0, "with the liquid in the taller bars")
+check(tall.eval("__tallHolder().player.tall.scale") > 1 and any("grown to cover" in m for m in chat(tall)),
+      "the portrait grows once the ring no longer covers the panel's end, and chat says so")
+tall.execute("SlashCmdList.SMOOTHANIMATEDBARS('tall 22 10')")
+check(tall.eval("__tallHolder().player.tall.scale") == 1, "and keeps its size while it does")
+tall.execute("__missingAtlases['UI-HUD-UnitFrame-Player-PortraitOn'] = true; SlashCmdList.SMOOTHANIMATEDBARS('tall 34 14')")
+check(not tall.eval("__tallHolder().player.tall") and tall.eval("__tallHolder().player.health.h") == 20
+      and any("no atlas info" in m for m in chat(tall)), "with no atlas info, the frame is the game's size, and chat says why")
+tall.execute("__missingAtlases['UI-HUD-UnitFrame-Player-PortraitOn'] = nil; SlashCmdList.SMOOTHANIMATEDBARS('tall off')")
+check(not tall.eval("__tallHolder():GetParent().shown"), "/sab tall off hides it")
+check(not any("rror" in m for m in chat(tall)), "no errors")
 
 print("== /sab capture (gallery art)")
 cap = session()
@@ -3582,6 +5074,41 @@ np.execute(plate_bar("nameplate1") + ":SetStatusBarColor(0.5, 0.5, 0.5)")
 run(np, 0.7)
 r, g, b = np.eval("__tint(" + plate_bar("nameplate1") + ")")
 check(abs(r - g) < 0.1 and abs(g - b) < 0.1, f"a tapped mob's grey plate turns the liquid grey ({r:.2f}, {g:.2f}, {b:.2f})")
+
+
+def plate_grey():
+    r, g, b = np.eval("__tint(" + plate_bar("nameplate1") + ")")
+    return abs(r - g) < 0.1 and abs(g - b) < 0.1, (round(r, 2), round(g, 2), round(b, 2))
+
+
+# Asked for by a player: with a theme picked the liquid hid the game's grey on a mob someone else tagged.
+np.execute("__settings.plateHealthColor:SetValue('arcane')")
+run(np, 0.7)
+grey, seen = plate_grey()
+check(not grey, f"with a theme picked, an untagged mob's plate keeps the theme though the bar is grey {seen}")
+np.execute("__units.nameplate1.tapDenied = true")
+run(np, 0.7)
+grey, seen = plate_grey()
+check(grey and np.eval("__ns.Core.Get('plateTapped')") is True,
+      f"on by default: once another player tags the mob, its plate takes the game's grey over the theme {seen}")
+np.execute("__settings.plateTapped:SetValue(false)")
+run(np, 0.1)
+grey, seen = plate_grey()
+check(not grey, f"Grey When Tagged by Others off: the theme stays on a tagged mob {seen}")
+np.execute("__settings.plateTapped:SetValue(true); __units.nameplate1.controlled = true")
+run(np, 0.7)
+grey, seen = plate_grey()
+check(not grey, f"a player-controlled unit is never greyed, as the game's plates go {seen}")
+np.execute("""__units.nameplate1.controlled = nil
+    __tapDenied = UnitIsTapDenied; UnitIsTapDenied = function() return __secret(true) end""")
+run(np, 0.7)
+grey, seen = plate_grey()
+check(not grey, f"a secret answer is taken as not tagged, never truth-tested {seen}")
+np.execute("""UnitIsTapDenied = __tapDenied
+    __units.nameplate1.tapDenied = nil; __settings.plateHealthColor:SetValue('same')""")
+run(np, 0.7)
+grey, seen = plate_grey()
+check(grey, f"and back on Game Colour the plate follows its own grey again {seen}")
 run(np, 3)
 np.execute("__fire('UNIT_HEALTH', 'nameplate1')")
 run(np, 0.1)
@@ -3632,6 +5159,50 @@ check(np.eval(TEXTS + ".name.shown") and np.eval("issecretvalue(" + TEXTS + ".na
 np.execute(plate_bar("nameplate1") + ":GetParent():GetParent().name.IsVisible = nil")
 run(np, 0.2)
 check(np.eval(TEXTS + ".name.shown") and np.eval(TEXTS + ".name.alpha") == 1, "and a plain answer again: fully shown")
+# Better Blizzard Plates (reported by a player: a second name behind the game's): it colours the name with
+# SetVertexColor, scales it apart from the plate, hides it with SetAlpha(0) and may move it to a frame of its own.
+np.execute(f"""local name = {plate_bar("nameplate1")}:GetParent():GetParent().name
+name:SetVertexColor(0.2, 0.6, 1); name:SetIgnoreParentScale(true); name:SetScale(1.3)""")
+run(np, 0.2)
+check(np.eval(f"""(function()
+    local mine = {TEXTS}.name
+    return mine.shown and mine.vc[1] == 0.2 and mine.vc[3] == 1 and mine:GetScale() == 1.3
+        and mine:IsIgnoringParentScale() and mine.alpha == 1
+end)()"""), "a plate addon's name colour (vertex colour) and scale, ignoring the plate's, are copied too")
+np.execute(plate_bar("nameplate1") + ":GetParent():GetParent().name:SetAlpha(0)")
+run(np, 0.2)
+check(np.eval(TEXTS + ".name.alpha") == 0, "a name a plate addon hides with its alpha is hidden in the copy as well")
+np.execute(plate_bar("nameplate1") + ":GetParent():GetParent().name:SetAlpha(__secret(0))")
+run(np, 0.2)
+check(np.eval("issecretvalue(" + TEXTS + ".name.alpha)") and not any("Error" in m for m in chat(np)),
+      "a secret alpha is handed on as it is, without an error")
+np.execute(f"""local uf = {plate_bar("nameplate1")}:GetParent():GetParent()
+uf.name:SetAlpha(1); uf.raised = CreateFrame("Frame", nil, uf)
+uf.raised:SetFrameLevel({plate_bar("nameplate1")}:GetFrameLevel() + 2); uf.name:SetParent(uf.raised)""")
+run(np, 0.2)
+check(np.eval(TEXTS + ".name.shown"), "a name a plate addon moves two levels over the bar (Better Blizzard Plates "
+      "always does), level with the liquid and under its shading, is still copied")
+np.execute(plate_bar("nameplate1") + ":GetParent():GetParent().raised:SetFrameStrata('HIGH')")
+run(np, 0.2)
+check(not np.eval(TEXTS + ".name.shown"), "one it raises to a strata over the plate's (its Raise Strata option) is left "
+      "to it, not copied under it")
+np.execute(f"""local uf = {plate_bar("nameplate1")}:GetParent():GetParent()
+uf.raised:SetFrameStrata({plate_bar("nameplate1")}:GetFrameStrata())
+uf.raised:SetFrameLevel({TEXTS}.frame:GetFrameLevel() + 1)""")
+run(np, 0.2)
+check(not np.eval(TEXTS + ".name.shown"), "and one on a frame above the copies' own level")
+np.execute(f"""local uf = {plate_bar("nameplate1")}:GetParent():GetParent()
+uf.name:SetIgnoreParentScale(false); uf.name:SetScale(1); uf.name:SetVertexColor(1, 1, 1)
+uf.name.IsVisible = function() return __secret(true) end; uf.name:SetAlpha(__secret(0)); uf.name:SetParent(uf)""")
+run(np, 0.2)
+check(np.eval("issecretvalue(" + TEXTS + ".name.alpha)") and np.eval("__reveal(" + TEXTS + ".name.alpha)") == 0,
+      "with a secret answer whether the name shows, a name hidden by its alpha (secret too) stays hidden in the copy")
+np.execute(plate_bar("nameplate1") + ":GetParent():GetParent().name.IsVisible = nil")
+np.execute(f"""local uf = {plate_bar("nameplate1")}:GetParent():GetParent()
+uf.name:SetParent(uf); uf.name:SetVertexColor(1, 1, 1); uf.name:SetIgnoreParentScale(false); uf.name:SetScale(1)""")
+run(np, 0.2)
+check(np.eval(TEXTS + ".name.shown") and np.eval(TEXTS + ".name:GetScale()") == 1
+      and not np.eval(TEXTS + ".name:IsIgnoringParentScale()"), "and copied again once it is back on the plate")
 np.execute(plate_bar("nameplate1") + ":GetParent():GetParent().name:Hide()")
 run(np, 0.2)
 check(not np.eval(TEXTS + ".name.shown"), "and goes when the game hides it (a simplified mob not targeted)")
@@ -3736,6 +5307,26 @@ check(np.eval("#SmoothAnimatedBarsDB.perfLog") == 2 and np.eval("SmoothAnimatedB
       and np.eval("SmoothAnimatedBarsDB.perfLog[2].zone") == "Elwynn Forest"
       and any("/reload writes it" in m for m in chat(np)),
       "/sab perf saves each report in the saved variables, with a note as typed, the zone and combat")
+# Every part of the addon timed over the next 10 seconds (ns.Timed), printed and kept on the first report: the second
+# came while the first was still timing.
+np.execute("__chat = {}")
+run(np, 10.5)
+partsChat = chat(np)
+check(any("Every part over 10 s" in m for m in partsChat) and any("   bars: " in m for m in partsChat)
+      and any("   heal marker: " in m for m in partsChat)
+      and np.eval("SmoothAnimatedBarsDB.perfLog[1].parts ~= nil and #SmoothAnimatedBarsDB.perfLog[1].parts > 2")
+      and np.eval("SmoothAnimatedBarsDB.perfLog[2].parts") is None and not np.eval("__ns.Timing.on"),
+      "/sab perf then times every part for 10 s, prints each and keeps them with the report: " + " | ".join(partsChat[:6]))
+# Each bar is timed only meanwhile (two clock reads a bar every frame otherwise): the costliest come at its end, and the
+# report keeps those seconds.
+check(any("The unit frames' bars over the" in m for m in partsChat)
+      and np.eval("SmoothAnimatedBarsDB.perfLog[1].seconds[1].detailed") is True
+      and np.eval("SmoothAnimatedBarsDB.perfLog[1].seconds[1].bars ~= nil"),
+      "with the costliest bars over the seconds timed, kept on the report")
+check(any("Slowest frame:" in m for m in partsChat)
+      and np.eval("SmoothAnimatedBarsDB.perfLog[1].slowest.ms") > 0
+      and np.eval("#SmoothAnimatedBarsDB.perfLog[1].slowest.parts") > 0,
+      "and the slowest frame's parts, to tell a spike in our parts from one outside them")
 # The client writes the saved variables as plain Lua; perf_report.py reads that back into a text report.
 saved = np.eval("""(function()
     local function ser(v, ind)
@@ -3759,10 +5350,23 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(sv, "w", encoding="utf-8") as f:
         f.write(saved)
     text = "\n".join(perf_report.report(perf_report.load_log(sv), sv))
-check("26 Mobs Pulled" in text and "Elwynn Forest *" in text and text.count("--- ") == 2,
-      "perf_report.py turns the saved reports into a text file: a line each, then each second")
+check("26 Mobs Pulled" in text and "Elwynn Forest *" in text and text.count("--- ") == 2
+      and "every part over the next 10 s" in text and "slowest frame:" in text,
+      "perf_report.py turns the saved reports into a text file: a line each, then each second and every part")
 np.execute("SlashCmdList.SMOOTHANIMATEDBARS('perf clear')")
 check(np.eval("SmoothAnimatedBarsDB.perfLog") is None, "/sab perf clear forgets them")
+# /sab perf calib: each kind of widget call and a piece of Lua timed in the client, saved for rig.py, on a texture that
+# never shows.
+np.execute("__chat = {}; SlashCmdList.SMOOTHANIMATEDBARS('perf calib')")
+calibChat = chat(np)
+check(any("SetTexCoord:" in m for m in calibChat) and any("Lua:" in m for m in calibChat)
+      and np.eval("#SmoothAnimatedBarsDB.perfCalib") == 1
+      and np.eval("SmoothAnimatedBarsDB.perfCalib[1].us.SetAlpha ~= nil and SmoothAnimatedBarsDB.perfCalib[1].us.loop ~= nil")
+      and np.eval("SmoothAnimatedBarsDB.perfCalib[1].luaReps") == np.eval("__ns.Core.CALIB_LUA_REPS")
+      and np.eval("type(SmoothAnimatedBarsDB.perfCalib[1].luaMs)") == "number"
+      and not np.eval("__ns.Core.calibFrame:IsShown()") and np.eval("__ns.Core.calibFrame.tex:GetAlpha()") <= 0.002,
+      "/sab perf calib times each kind of call and the Lua, saves it, and leaves nothing showing: " + " | ".join(calibChat[:3]))
+check(np.eval("SmoothAnimatedBarsDB.perfLog") is None, "and it is not a /sab perf report")
 np.execute("__chat = {}; SlashCmdList.SMOOTHANIMATEDBARS('perf reset'); SlashCmdList.SMOOTHANIMATEDBARS('perf')")
 check(any("Nothing measured yet" in m for m in chat(np)) and np.eval("SmoothAnimatedBarsDB.perfLog") is None,
       "/sab perf reset starts over, and nothing is saved until something is measured")
@@ -4944,6 +6548,62 @@ br.execute("__settings.fatigue:SetValue(false)")
 breath(br, -1, 0.3)
 check(br.eval(f"(select(2, __liquid({B1})))") == 0 and br.eval(f"{B1}.fill.alpha") == 1,
       "and with both off, the game's own bars")
+
+print("== animation speed and wave intensity")
+sp = session("{ setupDone = true }")
+run(sp, 0.5)
+sp.execute("""
+    __lp = __ns.Bars.Liquid(PlayerFrame.healthbar)
+    __lt = __ns.Bars.Liquid(TargetFrame.healthbar)
+    -- How far the liquid's clock moves in 0.1 s of real time, and its front offsets after a splash.
+    function __tick(l) local t = l.t; l:Update(0.1, l.edge); return l.t - t end
+    function __fronts(l) local out = {}; for i = 1, l.n do out[i] = l:FrontOffset(i) end; return out end
+""")
+check(sp.eval("__lp.opts.speed") == 1 and sp.eval("__lp.opts.intensity") == 1, "both at 100% by default")
+check(abs(sp.eval("__tick(__lp)") - 0.1) < 1e-9, "at 100% the liquid's clock keeps real time")
+sp.execute("__settings.animationSpeed:SetValue(200)")
+check(sp.eval("__lp.opts.speed") == 2 and abs(sp.eval("__tick(__lp)") - 0.2) < 1e-9,
+      "Animation Speed 200%: the liquid runs twice as fast")
+sp.execute("__settings.animationSpeed:SetValue(50)")
+check(abs(sp.eval("__tick(__lp)") - 0.05) < 1e-9, "and 50% half as fast")
+sp.execute("__lp:Splash(1, 20, 40); __lp:Update(0.05, __lp.edge)")
+sp.execute("__settings.waveIntensity:SetValue(100); __one = __fronts(__lp)")
+sp.execute("__settings.waveIntensity:SetValue(200); __two = __fronts(__lp)")
+sp.execute("__settings.waveIntensity:SetValue(0); __none = __fronts(__lp)")
+n = sp.eval("__lp.n")
+one = [sp.eval(f"__one[{i}]") for i in range(1, n + 1)]
+two = [sp.eval(f"__two[{i}]") for i in range(1, n + 1)]
+none = [sp.eval(f"__none[{i}]") for i in range(1, n + 1)]
+check(max(abs(v) for v in one) > 0.5 and all(abs(b - 2 * a) < 1e-9 for a, b in zip(one, two)),
+      f"Wave Intensity 200%: the front's waves twice as far ({max(abs(v) for v in one):.2f} px at 100%)")
+check(all(v == 0 for v in none), "Wave Intensity 0%: a flat front")
+sp.execute("__settings.waveIntensity:SetValue(100); __settings.animationSpeed:SetValue(100)")
+sp.execute("__ns.Core.SetEffect('playerHealth', 'waveIntensity', 50)")
+check(sp.eval("__lp.opts.intensity") == 0.5 and sp.eval("__lt.opts.intensity") == 1,
+      "a bar's own Wave Intensity, the others on the global one")
+sp.execute("__ns.Core.SetUseGlobal(false); __ns.Core.SetUseGlobal(true)")
+check(sp.eval("__ns.Core.db.effects.playerHealth.waveIntensity") == 50 and sp.eval("__lp.opts.intensity") == 0.5,
+      "and kept through a profile change (a review found the levels dropped by the settings' clean-up)")
+# The fury follows the bar's front: at 0% its own tremble is still, as its body's cut expects.
+sp.execute("""__ns.Core.SetEffect('playerHealth', 'waveIntensity', 0)
+    __f = __ns.Liquid.New(CreateFrame('Frame', nil, UIParent), 100, 20, __lp.theme, __lp.opts, __lp.n)
+    __f:Follow(__lp, 1.25); __f.t = 3.1""")
+check(all(abs(sp.eval(f"__f:FrontOffset({i})")) < 1e-9 for i in range(1, sp.eval("__lp.n") + 1)),
+      "Wave Intensity 0%: a follower's (the fury's) tremble is still too")
+sp.execute("__ns.Core.SetEffect('playerHealth', 'waveIntensity', 50)")
+lv = session("{ setupDone = true, global = { effects = { playerHealth = { waveIntensity = 50, animationSpeed = 'fast' },"
+             " targetHealth = { waveIntensity = 900 } } } }")
+run(lv, 0.5)
+check(lv.eval("__ns.Bars.Liquid(PlayerFrame.healthbar).opts.intensity") == 0.5
+      and lv.eval("__ns.Core.db.effects.playerHealth.animationSpeed") is None
+      and lv.eval("__ns.Bars.Liquid(TargetFrame.healthbar).opts.intensity") == 2,
+      "a bar's own levels are kept at login, a saved one that is no number dropped, one out of range held to it")
+sp.execute("__ns.Core.ClearEffects('playerHealth'); __ns.Core.db.animationSpeed = 5000; __ns.Bars.ApplyOptions()")
+check(sp.eval("__lp.opts.speed") == 2, "a saved speed out of range is held to the slider's (200%)")
+sp.execute("__ns.Core.db.animationSpeed = 100; __ns.Bars.ApplyOptions()")
+sp.execute("SlashCmdList.SMOOTHANIMATEDBARS('')")
+run(sp, 0.3)
+check(not any("Error" in m for m in chat(sp)), "no errors")
 
 if failures:
     print(f"\n{len(failures)} check(s) failed:")

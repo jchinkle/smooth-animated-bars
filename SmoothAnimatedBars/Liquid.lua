@@ -6,6 +6,36 @@
 
 local _, ns = ...
 
+-- Timing every part of the addon for /sab perf (SmoothAnimatedBars.lua, PartsReport): each update, event handler and
+-- ticker is wrapped by ns.Timed with the name of its part, and while ns.Timing.on its time is added up. Off, a wrapper
+-- only tests the flag. Here, in the first file that runs code, as every part sets its scripts at load. The game's own
+-- profiler counted about twice what /sab perf's liquid timing did (seen in game): the rest was in these parts.
+local Timing = { on = false, ms = {}, calls = {} }
+ns.Timing = Timing
+local profileClock = debugprofilestop
+
+local function TimedDone(part, t0, ...)
+    Timing.ms[part] = (Timing.ms[part] or 0) + (profileClock() - t0)
+    Timing.calls[part] = (Timing.calls[part] or 0) + 1
+    return ...
+end
+
+-- A step's time since t0 added to the part's, and the clock now (Liquid:Update's steps).
+local function Lap(part, t0)
+    local now = profileClock()
+    Timing.ms[part] = (Timing.ms[part] or 0) + now - t0
+    Timing.calls[part] = (Timing.calls[part] or 0) + 1
+    return now
+end
+
+function ns.Timed(part, fn)
+    if not profileClock then return fn end
+    return function(...)
+        if not Timing.on then return fn(...) end
+        return TimedDone(part, profileClock(), fn(...))
+    end
+end
+
 local exp, min, max, abs, sin, cos, sqrt, floor, random, pi =
     math.exp, math.min, math.max, math.abs, math.sin, math.cos, math.sqrt, math.floor, math.random, math.pi
 local atan2 = math.atan2 or math.atan
@@ -27,6 +57,78 @@ local function Off(t)
     if t.sabShown ~= false then
         t.sabShown = false
         t:Hide()
+    end
+end
+
+-- The same for what a texture is given each update: every widget call costs (about 1.9 microseconds in game, against a
+-- few hundredths for the Lua here), and player and target in combat made about 1300 a frame (tools/harness/bench.py).
+-- Sizes and texture coordinates are set again only when they change at all. Alpha and colours change a little every
+-- update (pulses, slow colour drifts, energy dying away), so they are set again once they have moved by COLOR_STEP, half
+-- of one 8-bit step: less than the screen can show (tools/harness/samelook.py checks the look is unchanged).
+local COLOR_STEP = 0.5 / 255
+
+local function Alpha(t, a)
+    local was = t.sabA
+    if not was or a - was > COLOR_STEP or was - a > COLOR_STEP then
+        t.sabA = a
+        t:SetAlpha(a)
+    end
+end
+
+local function Color(t, r, g, b)
+    local c = t.sabC
+    if not c then
+        c = {}
+        t.sabC = c
+    elseif abs(r - c[1]) <= COLOR_STEP and abs(g - c[2]) <= COLOR_STEP and abs(b - c[3]) <= COLOR_STEP then
+        return
+    end
+    c[1], c[2], c[3] = r, g, b
+    -- A texture has one alpha, which SetVertexColor's fourth value sets too; given none, it may be put back to 1. The
+    -- alpha set last goes with the colour: a colour can change on a frame the liquid is not drawn (Animation Frame
+    -- Rate), and the tips and glow would show at full alpha until the next draw. With none set yet, the next Alpha sets
+    -- it.
+    local a = t.sabA
+    if a then t:SetVertexColor(r, g, b, a) else t:SetVertexColor(r, g, b) end
+end
+
+-- Colour and alpha both: one SetVertexColor with the alpha as its fourth value when the colour moved, else SetAlpha
+-- alone when the alpha did (a mote's, both changing over its life).
+local function Look(t, r, g, b, a)
+    local c = t.sabC
+    if not c or abs(r - c[1]) > COLOR_STEP or abs(g - c[2]) > COLOR_STEP or abs(b - c[3]) > COLOR_STEP then
+        if not c then
+            c = {}
+            t.sabC = c
+        end
+        c[1], c[2], c[3] = r, g, b
+        t.sabA = a
+        t:SetVertexColor(r, g, b, a)
+    else
+        Alpha(t, a)
+    end
+end
+
+local function Width(t, w)
+    if t.sabW ~= w then
+        t.sabW = w
+        t:SetWidth(w)
+    end
+end
+
+-- A texture always placed by the same point (rows, tips, the glow) is moved only when its offsets change. SetMirror,
+-- which changes those points, forgets them.
+local function Place(t, point, rel, relPoint, x, y)
+    if t.sabX ~= x or t.sabY ~= y then
+        t.sabX, t.sabY = x, y
+        t:SetPoint(point, rel, relPoint, x, y)
+    end
+end
+
+local function Coords(t, l, r, top, bottom)
+    if t.sabL ~= l or t.sabR ~= r or t.sabT ~= top or t.sabB ~= bottom then
+        t.sabL, t.sabR, t.sabT, t.sabB = l, r, top, bottom
+        t:SetTexCoord(l, r, top, bottom)
     end
 end
 
@@ -191,6 +293,70 @@ ns.Liquid = Liquid
 -- size the front looked the same. A 20 px bar (the player's and target's health) keeps fifteen. Every liquid of a
 -- height takes the same count: the bar's own, its Rage Fury and the markers' liquids on it, whose fronts are matched
 -- slice by slice (Follow, FrontOffset).
+-- Animation Frame Rate (animationFps, asked for): at most this many updates a second for a liquid that is moving, or
+-- every frame at UNLIMITED_FPS (60 is the default). A moving liquid is otherwise drawn every frame, so its cost per second grows
+-- with the frame rate (at 124 fps a fight with the player and target took about a fifth of each frame, seen in game).
+-- Where the liquid is on the bar never waits: the client lays it out from the game's bar every frame. Only what moves
+-- inside it (waves, swirl, particles) steps at the cap.
+local UNLIMITED_FPS = 150
+Liquid.UNLIMITED_FPS = UNLIMITED_FPS
+local busyStep = 0 -- seconds between a moving liquid's updates, 0 for every frame
+
+function Liquid.SetFrameRate(fps)
+    fps = tonumber(fps)
+    busyStep = (fps and fps >= 10 and fps < UNLIMITED_FPS) and 1 / fps or 0
+end
+
+-- For a liquid that is moving, after dt more seconds: how far to update it now, or nil to wait for a later frame. Due
+-- within half a frame of its step, so 60 at 124 fps is every other frame, not every third.
+-- Staggering: a liquid kept to a rate (the Animation Frame Rate while moving, its idle rate while quiet) updates on
+-- frames of its own, so the liquids take turns rather than all updating on the same frames: the same rates, and the
+-- slowest frames' liquid work about a third (seen in game: with all on the same frames, a fight's slowest frame was 3.3
+-- ms of liquid work; staggered, about 1). A frame count and a smoothed frame time are moved once a frame by Bars.lua's
+-- OnUpdate. A liquid on a rate of one update every P frames updates on the frames where (frame + its slot) is a multiple
+-- of P. Slots are handed out on a liquid's first staggered update (dozens are made hidden), to the parity whose liquids
+-- have fewer slices so far.
+Liquid.frame, Liquid.frameDt, Liquid.slotLoad = 0, nil, { 0, 0 }
+
+function Liquid.Tick(dt)
+    Liquid.frame = Liquid.frame + 1
+    local avg = Liquid.frameDt
+    Liquid.frameDt = avg and avg + (dt - avg) * 0.05 or dt
+end
+
+-- Whether a liquid that has waited acc seconds is due on a rate of one update every period seconds, staggered.
+function Liquid:SlotDue(acc, period)
+    local fdt = Liquid.frameDt
+    if not fdt then return acc >= period - 0.5 * acc end
+    local p = floor(period / fdt + 0.5)
+    if p <= 1 then return true end
+    local slot = self.slot
+    if not slot then
+        local load = Liquid.slotLoad
+        local parity = load[1] <= load[2] and 0 or 1
+        load[parity + 1] = load[parity + 1] + self.n * (self.leader and 1.5 or 1)
+        load[parity + 3] = (load[parity + 3] or 0) + 1
+        slot = parity + 2 * (load[parity + 3] - 1)
+        self.slot = slot
+    end
+    if (Liquid.frame + slot) % p == 0 then return true end
+    return acc >= (p + 0.5) * fdt -- late (the frame rate changed): at once
+end
+
+function Liquid:Due(dt)
+    if busyStep == 0 then
+        self.busyAcc = 0
+        return dt
+    end
+    local acc = (self.busyAcc or 0) + dt
+    if not self:SlotDue(acc, busyStep) then
+        self.busyAcc = acc
+        return nil
+    end
+    self.busyAcc = 0
+    return acc
+end
+
 function Liquid.RowsFor(height)
     return math.max(CFG.minRows, math.min(CFG.rows, math.floor(height / CFG.rowPx)))
 end
@@ -244,26 +410,34 @@ function Liquid.New(parent, width, height, theme, opts, rows)
     self:LayoutTips()
 
     -- Textures that fill the inside of the liquid. Each is one texture up to the rearmost point of the
-    -- front plus a cap per slice carrying it on to that slice's end, so nothing spills into a dip.
-    local function Layer(sublevel, file, blend)
-        local layer = { main = Tex("ARTWORK", sublevel, MEDIA .. file, blend, "REPEAT"), caps = {}, u = 0, v = 0 }
-        for i = 1, self.n do
-            layer.caps[i] = Tex("ARTWORK", sublevel, MEDIA .. file, blend, "REPEAT")
+    -- front plus a cap per slice carrying it on to that slice's end, so nothing spills into a dip. The four added-light
+    -- layers (noCaps) stop at the rearmost point: faint light, their caps were about a sixth of a fight's work, and
+    -- without them no difference was seen in game (the dark clouds and the shading keep theirs: without the dark clouds'
+    -- caps a big bulge looked lighter and flatter, measured out of game).
+    local function Layer(sublevel, file, blend, noCaps)
+        -- r, g, b, stamp: its colour and a count of its changes (LayerColor); drawn: the alpha its textures have
+        local layer = { main = Tex("ARTWORK", sublevel, MEDIA .. file, blend, "REPEAT"), caps = {}, u = 0, v = 0,
+                        r = -1, g = -1, b = -1, stamp = 0 }
+        if not noCaps then
+            for i = 1, self.n do
+                layer.caps[i] = Tex("ARTWORK", sublevel, MEDIA .. file, blend, "REPEAT")
+            end
         end
         return layer
     end
     self.ends = {}
     self.cloudDark = Layer(4, "Nebula", "BLEND")
-    self.cloudLight = Layer(5, "Nebula", "ADD")
-    self.core = Layer(5, "Core", "ADD")
-    self.swirlA = Layer(5, "Swirl", "ADD")
-    self.swirlB = Layer(5, "Swirl", "ADD")
+    self.cloudLight = Layer(5, "Nebula", "ADD", true)
+    self.core = Layer(5, "Core", "ADD", true)
+    self.swirlA = Layer(5, "Swirl", "ADD", true)
+    self.swirlB = Layer(5, "Swirl", "ADD", true)
     self.cloudLight.u, self.swirlB.u = 0.5, 0.37
     -- The hot base is added light, so its order among the other added layers does not matter. The dark layer
     -- lies over the veins so flames fade as they rise.
     self.shadeHot = Layer(5, "Ramp", "ADD")
     self.shadeDark = Layer(6, "Ramp", "BLEND")
     self.shadeHot.v = 1 -- read bottom to top: the ramp's opaque end at the bottom
+    self.layers = { self.cloudDark, self.cloudLight, self.core, self.swirlA, self.swirlB, self.shadeHot, self.shadeDark }
 
     self.bolts = {}
     for i = 1, CFG.bolts do
@@ -274,17 +448,21 @@ function Liquid.New(parent, width, height, theme, opts, rows)
     self.glow = Tex("ARTWORK", 7, MEDIA .. "Glow", "ADD")
     self.glow:SetSize(36, height * 1.7)
 
-    self.bubbles = {}
+    -- liveBubbles, liveMotes: the pool entries in flight, in the order they were let go (UpdateParticles).
+    self.bubbles, self.liveBubbles = {}, {}
     for i = 1, CFG.bubbles do
         self.bubbles[i] = { tex = Tex("OVERLAY", 3, MEDIA .. "Bubble"), active = false }
     end
 
-    self.motes, self.moteNext = {}, 1
+    self.motes, self.moteNext, self.liveMotes = {}, 1, {}
     for i = 1, CFG.motes do
         self.motes[i] = { tex = Tex("OVERLAY", 4, MEDIA .. "Mote", "ADD"), active = false, file = "Mote", blend = "ADD" }
     end
 
     self.gradA, self.gradB, self.gradC = CreateColor(1, 1, 1, 1), CreateColor(1, 1, 1, 1), CreateColor(1, 1, 1, 1)
+    -- The three gradient colours as last given to the body and slices, and a count that goes up whenever they change:
+    -- a texture whose gradStamp is not the liquid's is given them again (Draw).
+    self.gradNow, self.gradStamp = { -1, -1, -1, -1, -1, -1, -1, -1, -1 }, 0
     self.t, self.acc, self.energy, self.fizzAcc, self.driftAcc, self.crackleAcc = 0, 0, 0, 0, 0, 0
     self.edge, self.speed, self.back = 0, 0, 0
     self.flowX, self.flowY, self.storm, self.charge = 0, 0, 0, 0
@@ -306,6 +484,24 @@ function Liquid:Anchor()
         t:SetPoint(tl)
         t:SetPoint(bl)
     end
+    self:AnchorCaps()
+end
+
+-- Each layer's cap for a slice runs from the far end of the layer's main texture to the far end of that slice of the front
+-- (a cap shows only where the slice does, and ends where it ends: Draw's ends), so the client lays it out as the main's
+-- and the slice's widths change: placing and sizing the caps by hand cost two calls per cap every update (about 380 a
+-- frame for player and target in combat). Laid out again when the slices' height changes (SetSize) or the liquid is
+-- mirrored (SetMirror, via Anchor).
+function Liquid:AnchorCaps()
+    local rowH = self.rowH
+    local from, to, far = self.aTL, self.mirror and "TOPLEFT" or "TOPRIGHT", self.mirror and "BOTTOMLEFT" or "BOTTOMRIGHT"
+    for _, layer in ipairs(self.layers) do
+        for i, cap in ipairs(layer.caps) do
+            cap:ClearAllPoints()
+            cap:SetPoint(from, layer.main, to, 0, -(i - 1) * rowH)
+            cap:SetPoint(far, self.rows[i], far, 0, 0)
+        end
+    end
 end
 
 -- Mirrored, the liquid fills from the parent's right edge and its front faces left: for a bar that fills from the right
@@ -321,7 +517,11 @@ function Liquid:SetMirror(on)
         self.aTL, self.aBL, self.aL, self.sx = "TOPLEFT", "BOTTOMLEFT", "LEFT", 1
     end
     -- A point of another name would be added to the old one, not replace it.
-    for _, t in ipairs(self.textures) do t:ClearAllPoints() end
+    for _, t in ipairs(self.textures) do
+        t:ClearAllPoints()
+        t.sabX, t.sabY = nil, nil
+    end
+    self.gradStamp = self.gradStamp + 1 -- the gradients run the other way
     self:Anchor()
     self:LayoutTips()
     self:HideAll()
@@ -361,8 +561,9 @@ function Liquid:SetTheme(theme)
     self.ambientAcc = {}
     self.accent = nil
 
+    local tc = theme.tip
     for _, tip in ipairs(self.tips) do
-        tip:SetVertexColor(unpack(theme.tip))
+        Color(tip, tc[1], tc[2], tc[3])
     end
     self:LayerTexture(self.swirlA, self.swirl.texture)
     self:LayerTexture(self.swirlB, self.swirl.texture)
@@ -373,14 +574,15 @@ function Liquid:SetTheme(theme)
     self:LayerColor(self.cloudDark, self.deep)
     self:LayerColor(self.cloudLight, theme.swirlB)
     self:LayerColor(self.core, theme.glow)
-    self.glow:SetVertexColor(unpack(theme.glow))
+    Color(self.glow, theme.glow[1], theme.glow[2], theme.glow[3])
 
     -- Bubbles take on some of the veins' colour so they belong to the liquid.
     local bs, bc, vc = self.bubbleStyle, theme.bubble, theme.swirlA
     for _, b in ipairs(self.bubbles) do
         b.tex:SetTexture(MEDIA .. bs.texture)
         b.tex:SetBlendMode(bs.blend)
-        b.tex:SetVertexColor(Lerp(bc[1], vc[1], 0.5), Lerp(bc[2], vc[2], 0.5), Lerp(bc[3], vc[3], 0.5))
+        b.tex.sabC = nil -- set again after SetTexture, whatever it was
+        Color(b.tex, Lerp(bc[1], vc[1], 0.5), Lerp(bc[2], vc[2], 0.5), Lerp(bc[3], vc[3], 0.5))
     end
     -- Particles from the previous theme would look out of place.
     for _, m in ipairs(self.motes) do
@@ -396,65 +598,203 @@ function Liquid:SetTheme(theme)
     if self.inflowTheme then self:SetInflow(self.inflowTheme, self.inflowMix) end
 end
 
+-- A texture given a new file has everything it is given each update set again, whatever SetTexture keeps.
+local function Fresh(t)
+    t.sabA, t.sabC, t.sabL, t.sabR, t.sabT, t.sabB, t.layerStamp = nil, nil, nil, nil, nil, nil, nil
+end
+
 function Liquid:LayerTexture(layer, name)
     local file = MEDIA .. name
     layer.main:SetTexture(file, "REPEAT", "REPEAT")
-    for _, cap in ipairs(layer.caps) do cap:SetTexture(file, "REPEAT", "REPEAT") end
+    Fresh(layer.main)
+    for _, cap in ipairs(layer.caps) do
+        cap:SetTexture(file, "REPEAT", "REPEAT")
+        Fresh(cap)
+    end
 end
 
+-- A layer's colour is kept on the layer and given to its textures as they are drawn (DrawLayer), together with their
+-- alpha in one call: each texture takes the layer's colour if it changed since (its layerStamp is not the layer's
+-- stamp) with the alpha in one SetVertexColor (a texture has one alpha, which its fourth value sets), or the alpha alone.
+-- It counts as changed once it has moved by COLOR_STEP, as Color does.
 function Liquid:LayerColor(layer, c)
-    layer.main:SetVertexColor(c[1], c[2], c[3])
-    for _, cap in ipairs(layer.caps) do cap:SetVertexColor(c[1], c[2], c[3]) end
+    local r, g, b = c[1], c[2], c[3]
+    local lr, lg, lb = layer.r, layer.g, layer.b
+    if r - lr > COLOR_STEP or lr - r > COLOR_STEP or g - lg > COLOR_STEP or lg - g > COLOR_STEP
+        or b - lb > COLOR_STEP or lb - b > COLOR_STEP then
+        layer.r, layer.g, layer.b = r, g, b
+        layer.stamp = layer.stamp + 1
+    end
 end
 
+-- A layer hidden whole stays hidden until DrawLayer shows it again (nothing else shows its textures; HideAll only hides
+-- more), so hiding it again is skipped (allOff): a layer whose alpha is 0 (the shading on most themes) was hidden texture
+-- by texture every update.
 local function HideLayer(layer)
-    Off(layer.main)
-    for _, cap in ipairs(layer.caps) do Off(cap) end
+    if layer.allOff then return end
+    local main = layer.main
+    if main.sabShown ~= false then
+        main.sabShown = false
+        main:Hide()
+    end
+    local caps = layer.caps
+    for i = 1, #caps do
+        local cap = caps[i]
+        if cap.sabShown ~= false then
+            cap.sabShown = false
+            cap:Hide()
+        end
+    end
+    layer.allOff = true
 end
 
 -- ku, kv: texture units per px across and down. Caps use the same mapping as the main texture,
 -- so each continues it without a seam.
 function Liquid:DrawLayer(layer, ku, kv, alpha)
-    local back, ends, rowH, parent = self.back, self.ends, self.rowH, self.parent
+    local back = self.back
     if back < 1 or alpha <= 0.002 then
         HideLayer(layer)
         return
     end
-    local u, v = layer.u, layer.v
-    local main = layer.main
-    main:SetWidth(back)
-    local m = self.mirror
-    if m then
-        main:SetTexCoord(u + back * ku, u, v, v + self.height * kv)
-    else
-        main:SetTexCoord(u, u + back * ku, v, v + self.height * kv)
+    -- The alpha the layer's textures are drawn at, moved once alpha has moved by COLOR_STEP.
+    local drawn = layer.drawn
+    if not drawn or alpha - drawn > COLOR_STEP or drawn - alpha > COLOR_STEP then
+        drawn = alpha
+        layer.drawn = alpha
     end
-    main:SetAlpha(alpha)
-    On(main)
+    local u, v, main, stamp = layer.u, layer.v, layer.main, layer.stamp
+    -- The caps' look (colour, alpha, shown) in one test a cap: layer.key goes up whenever any of them may have changed
+    -- for a cap since the last draw, which the main texture tells, as it is drawn and hidden whenever the caps are and
+    -- given the same colour and alpha: a new colour (stamp), a new alpha, hidden meanwhile (HideLayer, HideAll), or a new
+    -- file (Fresh). A cap whose sabKey is the layer's key has them already; the loop below clears it when it hides one.
+    local key = layer.key
+    if main.layerStamp ~= stamp or main.sabA ~= drawn or not main.sabShown then
+        key = (key or 0) + 1
+        layer.key = key
+    end
+    -- Width, Coords, LayerLook and On written out: the same tests and calls in the same order.
+    if main.sabW ~= back then
+        main.sabW = back
+        main:SetWidth(back)
+    end
+    local m = self.mirror
     local ub = u + back * ku
-    for i, cap in ipairs(layer.caps) do
-        local e = ends[i]
-        if e and e - back >= 0.5 then
+    local vh = v + self.height * kv
+    local l, r = u, ub
+    if m then l, r = ub, u end
+    if main.sabL ~= l or main.sabR ~= r or main.sabT ~= v or main.sabB ~= vh then
+        main.sabL = l
+        main.sabR = r
+        main.sabT = v
+        main.sabB = vh
+        main:SetTexCoord(l, r, v, vh)
+    end
+    if main.layerStamp ~= stamp then
+        main.layerStamp = stamp
+        main.sabA = drawn
+        main:SetVertexColor(layer.r, layer.g, layer.b, drawn)
+    elseif main.sabA ~= drawn then
+        main.sabA = drawn
+        main:SetAlpha(drawn)
+    end
+    if not main.sabShown then
+        main.sabShown = true
+        main:Show()
+    end
+    layer.allOff = false
+    -- Each slice's offsets down the texture, (i - 1) * rowH and the slice's bottom, times kv: the same products each
+    -- update until the slices' height or the layer's scale changes.
+    local rowH, caps = self.rowH, layer.caps
+    local ty, tb = layer.ty, layer.tb
+    if layer.tyKv ~= kv or layer.tyRowH ~= rowH then
+        ty, tb = ty or {}, tb or {}
+        for i = 1, #caps do
             local y = (i - 1) * rowH
-            cap:SetPoint(self.aTL, parent, self.aTL, back * self.sx, -y)
-            cap:SetSize(e - back, rowH)
-            if m then
-                cap:SetTexCoord(u + e * ku, ub, v + y * kv, v + (y + rowH) * kv)
-            else
-                cap:SetTexCoord(ub, u + e * ku, v + y * kv, v + (y + rowH) * kv)
+            ty[i], tb[i] = y * kv, (y + rowH) * kv
+        end
+        layer.ty, layer.tb, layer.tyKv, layer.tyRowH = ty, tb, kv, rowH
+    end
+    -- The caps are the addon's busiest loop (seven layers a liquid, a cap a slice, every update), so Coords, LayerLook,
+    -- On and Off are written out here: the same tests and the same calls, without four function calls a cap. Each cap is
+    -- laid between the main texture's far end and its slice's (AnchorCaps): only its coordinates change. A loop for each
+    -- direction, so no cap tests which it is.
+    local ends, cr, cg, cb = self.ends, layer.r, layer.g, layer.b
+    if m then
+        for i = 1, #caps do
+            local cap, e = caps[i], ends[i]
+            if e and e - back >= 0.5 then
+                local cl, top, bottom = u + e * ku, v + ty[i], v + tb[i]
+                if cap.sabL ~= cl or cap.sabR ~= ub or cap.sabT ~= top or cap.sabB ~= bottom then
+                    cap.sabL = cl
+                    cap.sabR = ub
+                    cap.sabT = top
+                    cap.sabB = bottom
+                    cap:SetTexCoord(cl, ub, top, bottom)
+                end
+                if cap.sabKey ~= key then
+                    if cap.layerStamp ~= stamp then
+                        cap.layerStamp = stamp
+                        cap.sabA = drawn
+                        cap:SetVertexColor(cr, cg, cb, drawn)
+                    elseif cap.sabA ~= drawn then
+                        cap.sabA = drawn
+                        cap:SetAlpha(drawn)
+                    end
+                    if not cap.sabShown then
+                        cap.sabShown = true
+                        cap:Show()
+                    end
+                    cap.sabKey = key
+                end
+            elseif cap.sabShown ~= false then
+                cap.sabShown = false
+                cap.sabKey = nil
+                cap:Hide()
             end
-            cap:SetAlpha(alpha)
-            On(cap)
-        else
-            Off(cap)
+        end
+    else
+        for i = 1, #caps do
+            local cap, e = caps[i], ends[i]
+            if e and e - back >= 0.5 then
+                local cr2, top, bottom = u + e * ku, v + ty[i], v + tb[i]
+                if cap.sabL ~= ub or cap.sabR ~= cr2 or cap.sabT ~= top or cap.sabB ~= bottom then
+                    cap.sabL = ub
+                    cap.sabR = cr2
+                    cap.sabT = top
+                    cap.sabB = bottom
+                    cap:SetTexCoord(ub, cr2, top, bottom)
+                end
+                if cap.sabKey ~= key then
+                    if cap.layerStamp ~= stamp then
+                        cap.layerStamp = stamp
+                        cap.sabA = drawn
+                        cap:SetVertexColor(cr, cg, cb, drawn)
+                    elseif cap.sabA ~= drawn then
+                        cap.sabA = drawn
+                        cap:SetAlpha(drawn)
+                    end
+                    if not cap.sabShown then
+                        cap.sabShown = true
+                        cap:Show()
+                    end
+                    cap.sabKey = key
+                end
+            elseif cap.sabShown ~= false then
+                cap.sabShown = false
+                cap.sabKey = nil
+                cap:Hide()
+            end
         end
     end
 end
 
 -- Each slice's line is 1.5 slices tall so they overlap their neighbours on the
 -- textures' ramps. The first and last drop their outer ramp so they stay inside the bar.
+-- It hangs on its slice's far end, its core edgeCore across it half a pixel inside the end, so the client moves it with
+-- the slice (placing it by hand was a SetPoint per slice every update). Mirrored, its right edge goes where its left would.
 function Liquid:LayoutTips()
     local rowH, n = self.rowH, self.n
+    local to = self.mirror and "TOPLEFT" or "TOPRIGHT"
     for i, tip in ipairs(self.tips) do
         local top, h, v0, v1 = rowH * 0.25, rowH * 1.5, 0, 1
         if i == 1 then
@@ -464,7 +804,8 @@ function Liquid:LayoutTips()
         end
         tip:SetSize(CFG.edgeW, h)
         if self.mirror then tip:SetTexCoord(1, 0, v0, v1) else tip:SetTexCoord(0, 1, v0, v1) end
-        tip.dy = top
+        tip:ClearAllPoints()
+        tip:SetPoint(self.aTL, self.rows[i], to, -(0.5 + CFG.edgeCore * CFG.edgeW) * self.sx, top)
     end
 end
 
@@ -474,6 +815,7 @@ function Liquid:SetSize(width, height)
     for i = 1, self.n do
         self.rows[i]:SetHeight(self.rowH)
     end
+    self:AnchorCaps()
     self:LayoutTips()
     self.glow:SetSize(36, height * 1.7)
 end
@@ -615,8 +957,8 @@ function Liquid:SetInflow(theme, mix)
     local own = self.theme
     local tip = theme and Mix(own.tip, theme.tip, self.inflowMix) or own.tip
     local glow = theme and Mix(own.glow, theme.glow, self.inflowMix) or own.glow
-    for _, t in ipairs(self.tips) do t:SetVertexColor(tip[1], tip[2], tip[3]) end
-    self.glow:SetVertexColor(glow[1], glow[2], glow[3])
+    for _, t in ipairs(self.tips) do Color(t, tip[1], tip[2], tip[3]) end
+    Color(self.glow, glow[1], glow[2], glow[3])
 end
 
 -- Keep the liquid at least this lively (its energy: brighter veins and glow, livelier waves) for now.
@@ -664,15 +1006,21 @@ function Liquid:SliceAt(i, n)
 end
 
 -- n: how many slices i counts in, if not this liquid's (a seam drawn along it by a liquid of another count).
+-- The waves are simulated as ever and drawn scaled by the Wave Intensity effect (opts.intensity, 1 at 100%), so every
+-- way the front moves (ripples, sloshing, the lean while pouring, the idle wobble) grows or calms together.
+-- SliceAt and, for a liquid of its own, Wobble are written out (the heal marker's seam asks for every slice each frame).
 function Liquid:FrontOffset(i, n)
-    i = self:SliceAt(i, n)
-    local t = self.t
-    if self.leader then
-        local tr = self.opts.waves and self.tremble or 0
-        return self.leader:FrontOffset(i, self.n) + tr * (0.6 * sin(t * 37 + i * 1.7) + 0.4 * sin(t * 53 - i * 2.9))
+    local sn = self.n
+    if n and n ~= sn then i = max(1, min(sn, floor((i - 0.5) * sn / n) + 1)) end
+    local t, opts, leader = self.t, self.opts, self.leader
+    if leader then
+        -- The leader's offset is scaled already; the tremble is this liquid's own, scaled as Draw's cut expects (at 0%
+        -- an unscaled tremble shook the fury over a flat bar and dented it past its body's end, a review found).
+        local tr = opts.waves and self.tremble * (opts.intensity or 1) or 0
+        return leader:FrontOffset(i, sn) + tr * (0.6 * sin(t * 37 + i * 1.7) + 0.4 * sin(t * 53 - i * 2.9))
     end
-    local wobble = self.opts.waves and self:Wobble() or 0
-    return self.pos[i] + wobble * (sin(t * 2.3 + i * 0.6) + 0.5 * sin(t * 3.7 - i * 1.1))
+    local wobble = opts.waves and self.phys.ambient * (0.6 + self.energy * (1 - self.steady)) or 0
+    return (self.pos[i] + wobble * (sin(t * 2.3 + i * 0.6) + 0.5 * sin(t * 3.7 - i * 1.1))) * (opts.intensity or 1)
 end
 
 -- A ripple along the front only: no motes, no bubbles, no lightning charge. intensity 0..1.
@@ -722,23 +1070,40 @@ end
 --------------------------------------------------------------------------------
 
 -- from/to are the colours the mote fades between over its life; style is a BURST-like table.
+-- The pool's next mote is taken whether it is in flight or not (the oldest goes first), and listed in liveMotes once
+-- while it is (UpdateParticles walks only those).
 function Liquid:EmitMote(x, y, vx, vy, life, size, from, to, style, ambient)
     if ambient then
         if not self.opts.ambient then return end
     elseif not self.opts.sparkles then
         return
     end
-    local m = self.motes[self.moteNext]
-    self.moteNext = self.moteNext % #self.motes + 1
+    local motes, at = self.motes, self.moteNext
+    local m = motes[at]
+    self.moteNext = at % #motes + 1
     m.x, m.y, m.vx, m.vy, m.age, m.life, m.size = x, y, vx, vy, 0, life, size
-    m.r1, m.g1, m.b1, m.r2, m.g2, m.b2 = from[1], from[2], from[3], to[1], to[2], to[3]
+    local r1, g1, b1, r2, g2, b2 = from[1], from[2], from[3], to[1], to[2], to[3]
+    m.r1, m.g1, m.b1, m.r2, m.g2, m.b2 = r1, g1, b1, r2, g2, b2
+    -- The colour's change over the mote's life, for UpdateParticles' Lerp (r1 + (r2 - r1) * p, the same sum).
+    m.dr, m.dg, m.db = r2 - r1, g2 - g1, b2 - b1
     m.style, m.ambient = style, ambient
-    m.spin = RandRange(style.spin, 0)
-    m.rot = Rand(0, 2 * pi)
-    m.phase = Rand(0, 2 * pi)
-    m.wf = Rand(3, 7) -- wander pace, rad/s
+    -- RandRange and Rand written out: the same sums (Rand(0, 2 * pi) is 0 + (2 * pi - 0) * random(), which is
+    -- 2 * pi * random() exactly), the same random numbers in the same order.
+    local spin = style.spin
+    if spin then
+        m.spin = spin[1] + (spin[2] - spin[1]) * random()
+    else
+        m.spin = 0
+    end
+    m.rot = 2 * pi * random()
+    m.phase = 2 * pi * random()
+    m.wf = 3 + 4 * random() -- wander pace, rad/s (Rand(3, 7))
     if style.orient then m.rot = atan2(-vx, vy) end
     local tex = m.tex
+    -- A new mote: its first update sets its colour and alpha whatever the last one's were (the colour's table kept and
+    -- marked stale, not made again: a new one for every mote was garbage).
+    tex.sabA = nil
+    if tex.sabC then tex.sabC[1] = -1 end
     if m.file ~= style.texture then
         m.file = style.texture
         tex:SetTexture(MEDIA .. style.texture)
@@ -747,8 +1112,13 @@ function Liquid:EmitMote(x, y, vx, vy, life, size, from, to, style, ambient)
         m.blend = style.blend
         tex:SetBlendMode(style.blend)
     end
-    if tex.SetRotation then tex:SetRotation((style.spin or style.orient) and m.rot * self.sx or 0) end
+    if tex.SetRotation then tex:SetRotation((spin or style.orient) and m.rot * self.sx or 0) end
     m.active = true
+    if not m.listed then
+        m.listed = true
+        local live = self.liveMotes
+        live[#live + 1] = m
+    end
     On(tex)
 end
 
@@ -790,7 +1160,10 @@ function Liquid:EmitBubble(x, drifter)
     if not self.opts.bubbles then return end
     local bs = self.bubbleStyle
     local s1, s2 = bs.size[1], bs.size[2]
-    for _, b in ipairs(self.bubbles) do
+    -- The first bubble of the pool not in flight, listed in liveBubbles once while it is.
+    local pool = self.bubbles
+    for i = 1, #pool do
+        local b = pool[i]
         if not b.active then
             if drifter then
                 b.x, b.y = x, Rand(3, self.height * 0.6)
@@ -805,20 +1178,15 @@ function Liquid:EmitBubble(x, drifter)
             end
             b.age, b.pop = 0, nil
             b.active = true
+            if not b.listed then
+                b.listed = true
+                local live = self.liveBubbles
+                live[#live + 1] = b
+            end
             On(b.tex)
             return
         end
     end
-end
-
--- Picks one of Bolt.tga's arcs, flipped at random, so a living arc can change shape.
-local function RollBolt(b)
-    local k, n = random(0, CFG.boltRows - 1), CFG.boltRows
-    local u0, u1 = 0, 1
-    local v0, v1 = k / n, (k + 1) / n
-    if random() < 0.5 then u0, u1 = 1, 0 end
-    if random() < 0.5 then v0, v1 = v1, v0 end
-    b.tex:SetTexCoord(u0, u1, v0, v1)
 end
 
 -- A flash somewhere inside the liquid, clear of the front. Arcs keep Bolt.tga's proportions, so they
@@ -831,7 +1199,9 @@ function Liquid:EmitBolt()
     local l1, l2 = cr.length[1], cr.length[2]
     local w = min(Rand(l1, l1 + (l2 - l1) * max(0.3, p)) * h, back - 12)
     if w < h * 2 then return end
-    for _, b in ipairs(self.bolts) do
+    local bolts = self.bolts
+    for i = 1, #bolts do
+        local b = bolts[i]
         if not b.active then
             b.x, b.w = Rand(4, back - 8 - w), w
             local s1, s2 = cr.strokes[1], cr.strokes[2]
@@ -845,7 +1215,10 @@ function Liquid:EmitBolt()
             local g = self.veinC
             local wa, wg = 0.6, 0.35
             if self.theme.pureLight then wa, wg = 0, 0 end
-            b.tex:SetVertexColor(Lerp(c[1], 1, wa), Lerp(c[2], 1, wa), Lerp(c[3], 1, wa))
+            -- A sheet flash's arc is never shown (UpdateBolts), so it is not tinted.
+            if not b.sheet then
+                b.tex:SetVertexColor(Lerp(c[1], 1, wa), Lerp(c[2], 1, wa), Lerp(c[3], 1, wa))
+            end
             b.glow:SetVertexColor(Lerp(g[1], 1, wg), Lerp(g[2], 1, wg), Lerp(g[3], 1, wg))
             b.active = true
             if not b.sheet then On(b.tex) end
@@ -857,143 +1230,276 @@ end
 
 -- Each stroke flashes bright and dies away fast, with a new arc shape and the bloom somewhere new along
 -- it. Arcs ride the swirl. self.storm is how much lightning is lit, which brightens the clouds and core.
+-- What the liquid gives each update is looked up once, at the first bolt in flight (most updates have none), and the
+-- stroke's fade, the same for every bolt, worked out once. A sheet flash's arc texture is never shown (EmitBolt), so it
+-- is not sized, placed or faded; a bolt let go hides it, and one let go again as an arc gets all of that, and its first
+-- stroke's arc, in the update that lets it go. Sizes are set again only when they change (b.tw, b.th, b.gw, b.gh).
 function Liquid:UpdateBolts(dt)
-    local cr, back, h, parent = self.crackle, self.back, self.height, self.parent
+    local bolts = self.bolts
     local storm = 0
-    for _, b in ipairs(self.bolts) do
+    local fade, cr, back, h, parent, flowX, lightning, aTL, aL, sx, arcH, arcY
+    for i = 1, #bolts do
+        local b = bolts[i]
         if b.active then
-            b.next = b.next - dt
-            if b.next <= 0 and b.strokes > 0 then
-                b.strokes = b.strokes - 1
+            if not fade then
+                fade = exp(-dt / 0.07)
+                cr, back, h, parent, flowX = self.crackle, self.back, self.height, self.parent, self.flowX
+                lightning, aTL, aL, sx = self.opts.lightning, self.aTL, self.aL, self.sx
+                arcH, arcY = h * 0.9, -h * 0.05
+            end
+            local sheet, tex, glow = b.sheet, b.tex, b.glow
+            local strokes = b.strokes
+            local nextAt = b.next - dt
+            if nextAt <= 0 and strokes > 0 then
+                strokes = strokes - 1
+                b.strokes = strokes
                 b.flash = Rand(0.7, 1)
                 b.at = Rand(0.25, 0.75)
-                b.next = Rand(0.07, 0.22)
-                RollBolt(b)
+                nextAt = Rand(0.07, 0.22)
+                -- RollBolt: one of Bolt.tga's arcs, flipped at random (the same random numbers whether it is drawn).
+                local k, n = random(0, CFG.boltRows - 1), CFG.boltRows
+                local u0, u1 = 0, 1
+                local v0, v1 = k / n, (k + 1) / n
+                if random() < 0.5 then u0, u1 = 1, 0 end
+                if random() < 0.5 then v0, v1 = v1, v0 end
+                if not sheet then tex:SetTexCoord(u0, u1, v0, v1) end
             end
-            b.flash = b.flash * exp(-dt / 0.07)
-            b.x = b.x + self.flowX * dt
+            b.next = nextAt
+            local flash = b.flash * fade
+            b.flash = flash
+            local x = b.x + flowX * dt
             -- Keep clear of the front: slide back first, and only shorten if there is no room.
-            local over = b.x + b.w - (back - 2)
-            if over > 0 then b.x = max(2, b.x - over) end
-            local w = min(b.w, back - 2 - b.x)
-            if (b.strokes == 0 and b.flash < 0.03) or w < h * 2 or not self.opts.lightning then
+            local over = x + b.w - (back - 2)
+            if over > 0 then x = max(2, x - over) end
+            b.x = x
+            local w = min(b.w, back - 2 - x)
+            if (strokes == 0 and flash < 0.03) or w < h * 2 or not lightning then
                 b.active = false
-                Off(b.tex)
-                Off(b.glow)
+                if tex.sabShown ~= false then
+                    tex.sabShown = false
+                    tex:Hide()
+                end
+                if glow.sabShown ~= false then
+                    glow.sabShown = false
+                    glow:Hide()
+                end
             else
-                local lit = b.flash * b.power
-                b.tex:SetSize(w, h * 0.9)
-                b.tex:SetPoint(self.aTL, parent, self.aTL, b.x * self.sx, -h * 0.05)
-                b.tex:SetAlpha(min(1, cr.alpha * lit))
-                local gw = w * (b.sheet and 0.8 or 0.6)
-                local gx = max(b.x + gw / 2, min(b.x + w - gw / 2, b.x + w * b.at))
-                b.glow:SetSize(gw, h)
-                b.glow:SetPoint("CENTER", parent, self.aL, gx * self.sx, 0)
-                b.glow:SetAlpha(min(1, cr.glow * lit * (b.sheet and 1.3 or 1)))
+                local lit = flash * b.power
+                if not sheet then
+                    if b.tw ~= w or b.th ~= arcH then
+                        b.tw, b.th = w, arcH
+                        tex:SetSize(w, arcH)
+                    end
+                    tex:SetPoint(aTL, parent, aTL, x * sx, arcY)
+                    tex:SetAlpha(min(1, cr.alpha * lit))
+                end
+                local gw = w * (sheet and 0.8 or 0.6)
+                local gx = max(x + gw / 2, min(x + w - gw / 2, x + w * b.at))
+                if b.gw ~= gw or b.gh ~= h then
+                    b.gw, b.gh = gw, h
+                    glow:SetSize(gw, h)
+                end
+                glow:SetPoint("CENTER", parent, aL, gx * sx, 0)
+                glow:SetAlpha(min(1, cr.glow * lit * (sheet and 1.3 or 1)))
                 storm = storm + lit
             end
         end
     end
-    self.storm = min(1, storm)
+    if not (storm < 1) then storm = 1 end -- min(1, storm)
+    self.storm = storm
 end
 
+-- Only the bubbles and motes in flight are walked (liveBubbles, liveMotes; a liquid's pools hold 100, and walking them
+-- all every update was a third of this function's Lua), in the order they were let go: each moves and draws only its
+-- own texture, so the order does not change what is drawn. One let go elsewhere (HideAll, ApplyOptions, SetTheme only
+-- clear active) leaves the list here. Alpha, Look, Off and Lerp are written out: the same tests, sums and calls.
 function Liquid:UpdateParticles(dt)
+    local liveB, liveM = self.liveBubbles, self.liveMotes
+    local nb, nm = #liveB, #liveM
+    if nb == 0 and nm == 0 then return end
     local parent, h, edge, t = self.parent, self.height, self.edge, self.t
     local bl, sx = self.aBL, self.sx
-    local bubbleAlpha = self.bubbleStyle.alpha
 
-    for _, b in ipairs(self.bubbles) do
-        if b.active then
-            if b.pop then
-                b.pop = b.pop + dt
-                local p = b.pop / 0.15
-                if p >= 1 then
-                    b.active = false
-                    Off(b.tex)
+    if nb > 0 then
+        local bubbleAlpha = self.bubbleStyle.alpha
+        local fx, fy, carry = self.flowX, self.flowY, self.speed * 0.3
+        local kept = 0
+        for i = 1, nb do
+            local b = liveB[i]
+            if b.active then
+                local tex = b.tex
+                local pop = b.pop
+                local a -- the bubble's alpha, if it is drawn
+                if pop then
+                    pop = pop + dt
+                    b.pop = pop
+                    local p = pop / 0.15
+                    if p >= 1 then
+                        b.active = false
+                        if tex.sabShown ~= false then
+                            tex.sabShown = false
+                            tex:Hide()
+                        end
+                    else
+                        local s = b.size * (1 + p)
+                        tex:SetSize(s, s)
+                        a = bubbleAlpha * (1 - p)
+                    end
                 else
-                    b.tex:SetSize(b.size * (1 + p), b.size * (1 + p))
-                    b.tex:SetAlpha(bubbleAlpha * (1 - p))
+                    local age = b.age + dt
+                    b.age = age
+                    local x = b.x + (b.vx + fx + carry) * dt
+                    local y = b.y + (b.vy + fy) * dt
+                    b.x, b.y = x, y
+                    -- Fades in, and grows a little on the way up as the pressure drops.
+                    local size = b.size * (1 + 0.25 * y / h)
+                    if y >= h - size * 0.5 or x > edge - 2 then
+                        b.pop, b.size = 0, size -- the pop grows from here
+                    end
+                    tex:SetSize(size, size)
+                    local f = age / 0.25 -- min(1, age / 0.25)
+                    if not (f < 1) then f = 1 end
+                    a = bubbleAlpha * f
                 end
-            else
-                b.age = b.age + dt
-                b.x = b.x + (b.vx + self.flowX + self.speed * 0.3) * dt
-                b.y = b.y + (b.vy + self.flowY) * dt
-                -- Fades in, and grows a little on the way up as the pressure drops.
-                local size = b.size * (1 + 0.25 * b.y / h)
-                if b.y >= h - size * 0.5 or b.x > edge - 2 then
-                    b.pop, b.size = 0, size -- the pop grows from here
+                if a then
+                    local was = tex.sabA
+                    if not was or a - was > COLOR_STEP or was - a > COLOR_STEP then
+                        tex.sabA = a
+                        tex:SetAlpha(a)
+                    end
                 end
-                b.tex:SetSize(size, size)
-                b.tex:SetAlpha(bubbleAlpha * min(1, b.age / 0.25))
+                -- Placed even as it goes, as ever.
+                local ph, sway = b.phase + t * b.freq, b.sway
+                tex:SetPoint("CENTER", parent, bl, (b.x + sin(ph) * sway) * sx, b.y + cos(ph) * sway * 0.6)
             end
-            local a = b.phase + t * b.freq
-            b.tex:SetPoint("CENTER", parent, bl, (b.x + sin(a) * b.sway) * sx, b.y + cos(a) * b.sway * 0.6)
+            if b.active then
+                kept = kept + 1
+                liveB[kept] = b
+            else
+                b.listed = false
+            end
         end
+        for i = kept + 1, nb do liveB[i] = nil end
     end
 
-    for _, m in ipairs(self.motes) do
-        if m.active then
-            local st = m.style
-            m.age = m.age + dt
-            local p = m.age / m.life
-            local done = p >= 1
-            if not done then
-                local drag = exp(-(st.drag or 1.8) * dt)
-                if st.mode == "attract" then
-                    -- Pulled toward the middle of the liquid front, faster as they close in.
-                    local dx, dy = edge - m.x, h / 2 - m.y
-                    local d = sqrt(dx * dx + dy * dy)
-                    if d < 4 then
-                        done = true
+    if nm > 0 then
+        local rotates = liveM[1].tex.SetRotation
+        local halfH = h / 2
+        -- What a mote's style gives it, worked out again only when a mote's style is not the last one's (a liquid's
+        -- motes mostly share one): the same values, from the same sums.
+        local last, drag, attract, lift, wander, grow, twinkle, orient, styleAlpha
+        local kept = 0
+        for i = 1, nm do
+            local m = liveM[i]
+            if m.active then
+                local st = m.style
+                if st ~= last then
+                    last = st
+                    drag = exp(-(st.drag or 1.8) * dt)
+                    attract = st.mode == "attract"
+                    lift = (st.buoyancy or 20) * dt
+                    wander, grow, orient, styleAlpha = st.wander, st.grow, st.orient, st.alpha or 1
+                    twinkle = st.twinkle
+                    if twinkle then twinkle = t * twinkle * 2 * pi end
+                end
+                local tex = m.tex
+                local age = m.age + dt
+                m.age = age
+                local p = age / m.life
+                local done = p >= 1
+                local vx, vy = m.vx, m.vy
+                if not done then
+                    if attract then
+                        -- Pulled toward the middle of the liquid front, faster as they close in.
+                        local dx, dy = edge - m.x, halfH - m.y
+                        local d = sqrt(dx * dx + dy * dy)
+                        if d < 4 then
+                            done = true
+                        else
+                            local pull = 500 + 4000 / (d + 10)
+                            vx = (vx + dx / d * pull * dt) * drag
+                            vy = (vy + dy / d * pull * dt) * drag
+                            m.vx, m.vy = vx, vy
+                        end
                     else
-                        local pull = 500 + 4000 / (d + 10)
-                        m.vx = (m.vx + dx / d * pull * dt) * drag
-                        m.vy = (m.vy + dy / d * pull * dt) * drag
+                        vx = vx * drag
+                        vy = vy * drag + lift
+                        if wander then
+                            vx = vx + wander * sin(m.phase + age * m.wf) * dt
+                        end
+                        m.vx, m.vy = vx, vy
+                    end
+                end
+                if done then
+                    m.active = false
+                    if tex.sabShown ~= false then
+                        tex.sabShown = false
+                        tex:Hide()
                     end
                 else
-                    m.vx = m.vx * drag
-                    m.vy = m.vy * drag + (st.buoyancy or 20) * dt
-                    if st.wander then
-                        m.vx = m.vx + st.wander * sin(m.phase + m.age * m.wf) * dt
+                    local x, y = m.x + vx * dt, m.y + vy * dt
+                    m.x, m.y = x, y
+                    local size, alpha
+                    if m.ambient then
+                        -- Lingering particles: fade in, hold, fade out (min(1, p / 0.2, (1 - p) / 0.3)).
+                        size = m.size * (1 - 0.2 * p)
+                        alpha = 1
+                        local fade = p / 0.2
+                        if fade < alpha then alpha = fade end
+                        fade = (1 - p) / 0.3
+                        if fade < alpha then alpha = fade end
+                    else
+                        -- Bursts flare and die away.
+                        size = m.size * (1 - 0.5 * p)
+                        alpha = (p < 0.1 and p / 0.1 or 1) * (1 - p) ^ 1.5
                     end
+                    if grow then
+                        size = m.size * min(1, 0.3 + 0.7 * p / 0.2) * (1 - 0.3 * p)
+                    end
+                    if twinkle then
+                        alpha = alpha * (0.55 + 0.45 * sin(m.phase + twinkle))
+                    end
+                    if orient and rotates then
+                        -- Rotation is counter-clockwise from straight up.
+                        local rot = atan2(-vx, vy)
+                        m.rot = rot
+                        tex:SetRotation(rot * sx)
+                    elseif m.spin ~= 0 and rotates then
+                        local rot = m.rot + m.spin * dt
+                        m.rot = rot
+                        tex:SetRotation(rot * sx)
+                    end
+                    tex:SetSize(size, size)
+                    -- Look: one SetVertexColor with the alpha when the colour moved by COLOR_STEP, else the alpha alone.
+                    local r, g, b, a = m.r1 + m.dr * p, m.g1 + m.dg * p, m.b1 + m.db * p, alpha * styleAlpha
+                    local c = tex.sabC
+                    if not c or r - c[1] > COLOR_STEP or c[1] - r > COLOR_STEP or g - c[2] > COLOR_STEP
+                        or c[2] - g > COLOR_STEP or b - c[3] > COLOR_STEP or c[3] - b > COLOR_STEP then
+                        if not c then
+                            c = {}
+                            tex.sabC = c
+                        end
+                        c[1], c[2], c[3] = r, g, b
+                        tex.sabA = a
+                        tex:SetVertexColor(r, g, b, a)
+                    else
+                        local was = tex.sabA
+                        if not was or a - was > COLOR_STEP or was - a > COLOR_STEP then
+                            tex.sabA = a
+                            tex:SetAlpha(a)
+                        end
+                    end
+                    tex:SetPoint("CENTER", parent, bl, x * sx, y)
                 end
             end
-            if done then
-                m.active = false
-                Off(m.tex)
+            if m.active then
+                kept = kept + 1
+                liveM[kept] = m
             else
-                m.x = m.x + m.vx * dt
-                m.y = m.y + m.vy * dt
-                local size, alpha
-                if m.ambient then
-                    -- Lingering particles: fade in, hold, fade out.
-                    size = m.size * (1 - 0.2 * p)
-                    alpha = min(1, p / 0.2, (1 - p) / 0.3)
-                else
-                    -- Bursts flare and die away.
-                    size = m.size * (1 - 0.5 * p)
-                    alpha = (p < 0.1 and p / 0.1 or 1) * (1 - p) ^ 1.5
-                end
-                if st.grow then
-                    size = m.size * min(1, 0.3 + 0.7 * p / 0.2) * (1 - 0.3 * p)
-                end
-                if st.twinkle then
-                    alpha = alpha * (0.55 + 0.45 * sin(m.phase + t * st.twinkle * 2 * pi))
-                end
-                if st.orient and m.tex.SetRotation then
-                    -- Rotation is counter-clockwise from straight up.
-                    m.rot = atan2(-m.vx, m.vy)
-                    m.tex:SetRotation(m.rot * sx)
-                elseif m.spin ~= 0 and m.tex.SetRotation then
-                    m.rot = m.rot + m.spin * dt
-                    m.tex:SetRotation(m.rot * sx)
-                end
-                m.tex:SetSize(size, size)
-                m.tex:SetVertexColor(Lerp(m.r1, m.r2, p), Lerp(m.g1, m.g2, p), Lerp(m.b1, m.b2, p))
-                m.tex:SetAlpha(alpha * (st.alpha or 1))
-                m.tex:SetPoint("CENTER", parent, bl, m.x * sx, m.y)
+                m.listed = false
             end
         end
+        for i = kept + 1, nm do liveM[i] = nil end
     end
 end
 
@@ -1008,110 +1514,167 @@ function Liquid:Simulate(dt)
     local k, d, c, limit = phys.stiffness, phys.damping + STEADY_DAMPING * self.steady, phys.coupling, phys.amplitude * 1.2
     local s = CFG.step
 
-    self.acc = min(self.acc + dt, s * 8)
+    -- At most 16 steps a frame: room for a 20 fps party liquid at double Animation Speed (plain arithmetic, no widget
+    -- calls; 8 held it back to 1.33 times).
+    self.acc = min(self.acc + dt, s * 16)
     while self.acc >= s do
         self.acc = self.acc - s
         -- Springs and neighbour coupling act on the offset from the lean, so the front holds the lean's
-        -- shape and ripples run over it as usual.
+        -- shape and ripples run over it as usual. One pass: each slice's offset is worked out once and carried to the
+        -- next (qa above, q this one, qb below, from positions not yet moved this step), and the slice is moved as soon
+        -- as its speed is known. The same sums in the same order as two passes, a third of the Lua work.
+        local q = pos[1] - lean * shape[1]
+        local qa = q -- the top slice has none above: its own
         for i = 1, n do
-            local q = pos[i] - lean * shape[i]
-            local qa = pos[i - 1] and pos[i - 1] - lean * shape[i - 1] or q
-            local qb = pos[i + 1] and pos[i + 1] - lean * shape[i + 1] or q
-            vel[i] = vel[i] + (-k * q - d * vel[i] + c * (qa + qb - 2 * q)) * s
-        end
-        for i = 1, n do
-            local p = pos[i] + vel[i] * s
+            local qb = i < n and pos[i + 1] - lean * shape[i + 1] or q
+            local v = vel[i] + (-k * q - d * vel[i] + c * (qa + qb - 2 * q)) * s
+            local p = pos[i] + v * s
             if p > limit then
-                p, vel[i] = limit, 0
+                p, v = limit, 0
             elseif p < -limit then
-                p, vel[i] = -limit, 0
+                p, v = -limit, 0
             end
-            pos[i] = p
+            pos[i], vel[i] = p, v
+            qa, q = q, qb
         end
     end
 end
 
+-- dt is real time. The bar's fill speed and the lean are measured in it, as the edge follows the game's bar; everything
+-- the liquid does on its own runs on its own clock, dt scaled by the Animation Speed effect (opts.speed, 1 at 100%).
 function Liquid:Update(dt, edge)
-    self.t = self.t + dt
+    local lap = Timing.on and profileClock and profileClock()
+    local opts = self.opts
+    local waves = opts.waves
+    local real = dt
+    dt = dt * (opts.speed or 1)
+    local t = self.t + dt
+    self.t = t
 
     -- The liquid's inertia: speeding up drags the front back, slowing down sloshes it forward.
-    local speed = (edge - self.edge) / dt
+    local speed = (edge - self.edge) / real
     local dv = speed - self.speed
-    self.edge, self.speed = edge, speed
-    if dv ~= 0 and self.opts.waves and not self.leader then
+    self.edge = edge
+    self.speed = speed
+    if dv ~= 0 and waves and not self.leader then
         local kick = -dv * self.phys.slosh
-        local n = self.n
+        local n, vel = self.n, self.vel
         for i = 1, n do
-            self.vel[i] = self.vel[i] + kick * sin(pi * (i - 0.5) / n)
+            vel[i] = vel[i] + kick * sin(pi * (i - 0.5) / n)
         end
     end
     -- Pouring fast, the front leans: the top runs ahead and the bottom drags. The lean moves where the
-    -- springs pull the front, so when the pour slows it rocks back and settles by itself.
-    local leanTo = self.opts.waves and self.phys.crest * min(1, max(0, speed) / 250) or 0
-    self.lean = self.lean + (leanTo - self.lean) * (1 - exp(-14 * dt))
+    -- springs pull the front, so when the pour slows it rocks back and settles by itself. min(1, max(0, speed) / 250)
+    -- written out.
+    local leanTo = 0
+    if waves then
+        local p = speed
+        if not (p > 0) then p = 0 end
+        p = p / 250
+        if not (p < 1) then p = 1 end
+        leanTo = self.phys.crest * p
+    end
+    local lean = self.lean
+    self.lean = lean + (leanTo - lean) * (1 - exp(-14 * real))
 
     -- Themes that stir themselves (Shadow's slow swells) do it here, before the physics step.
-    if self.theme.Animate then self.theme:Animate(self, self.t, dt) end
+    local theme = self.theme
+    if theme.Animate then theme:Animate(self, t, dt) end
 
     self:Simulate(dt)
     self.energy = self.energy * exp(-CFG.energyDecay * dt)
 
-    local bs = self.bubbleStyle
-    self.fizzAcc = self.fizzAcc + dt * (bs.rate + self.energy * bs.energyRate)
-    while self.fizzAcc >= 1 do
-        self.fizzAcc = self.fizzAcc - 1
+    -- What the liquid throws off: each accumulator counted in a local and stored once (the emitters do not read them).
+    local bs, energy = self.bubbleStyle, self.energy
+    local rate = bs.rate
+    local acc = self.fizzAcc + dt * (rate + energy * bs.energyRate)
+    while acc >= 1 do
+        acc = acc - 1
         if edge > 16 then self:EmitBubble(Rand(4, edge - 8)) end
     end
-    self.driftAcc = self.driftAcc + dt * bs.rate * bs.drift
-    while self.driftAcc >= 1 do
-        self.driftAcc = self.driftAcc - 1
+    self.fizzAcc = acc
+    acc = self.driftAcc + dt * rate * bs.drift
+    while acc >= 1 do
+        acc = acc - 1
         if edge > 24 then self:EmitBubble(Rand(4, edge - 14), true) end
     end
+    self.driftAcc = acc
 
     local cr = self.crackle
-    self.charge = self.charge * exp(-0.5 * dt)
-    self.crackleAcc = self.crackleAcc + dt * (cr.rate + cr.energyRate * max(0, self.charge - 0.3) ^ 1.3)
-    while self.crackleAcc >= 1 do
-        self.crackleAcc = self.crackleAcc - 1
+    local charge = self.charge * exp(-0.5 * dt)
+    self.charge = charge
+    -- max(0, charge - 0.3) ^ 1.3, without the power when it is 0 ^ 1.3 (0): the same sum.
+    local over = charge - 0.3
+    acc = self.crackleAcc + dt * (cr.rate + cr.energyRate * (over > 0 and over ^ 1.3 or 0))
+    while acc >= 1 do
+        acc = acc - 1
         self:EmitBolt()
     end
+    self.crackleAcc = acc
 
-    if self.ambient and self.opts.ambient then
-        for i, em in ipairs(self.ambient) do
-            local acc = (self.ambientAcc[i] or 0) + dt * (em.rate + (em.energyRate or 0) * self.energy)
+    local ambient = self.ambient
+    if ambient and self.opts.ambient then
+        local accs = self.ambientAcc
+        for i = 1, #ambient do
+            local em = ambient[i]
+            acc = (accs[i] or 0) + dt * (em.rate + (em.energyRate or 0) * energy)
             while acc >= 1 do
                 acc = acc - 1
                 self:EmitAmbient(em, edge)
             end
-            self.ambientAcc[i] = acc
+            accs[i] = acc
         end
     end
 
+    if lap then lap = Lap("all liquids > waves and what they throw", lap) end
     self:Draw(dt)
+    if lap then lap = Lap("all liquids > drawing", lap) end
     self:UpdateBolts(dt)
     self:UpdateParticles(dt)
+    if lap then Lap("all liquids > lightning, bubbles, motes", lap) end
 end
 
+-- Draw is the liquid's busiest code after its caps (DrawLayer), so the helpers it used a slice (Place, Width, Alpha, On,
+-- Off, min, max, abs, FrontOffset) are written out in it: the same tests and calls, and the same sums in the same order,
+-- so every texture gets exactly what it got from them.
 function Liquid:Draw(dt)
     local parent, w, h, amp = self.parent, self.width, self.height, self.phys.amplitude
     local edge, energy, t = self.edge, self.energy, self.t
-    local opts, theme = self.opts, self.theme
-    local wobble = opts.waves and self:Wobble() or 0
-    -- The body stops behind the deepest dent Simulate and the wobble allow, so no slice of the
-    -- front ever falls behind it and flattens into the body's straight end.
-    local base = max(0, edge - amp * 1.2 - wobble * 1.5 - 0.5)
+    local opts, theme, leader = self.opts, self.theme, self.leader
+    local waves, intensity = opts.waves, opts.intensity or 1
+    local S = COLOR_STEP
+    local wobble = 0
+    if waves then
+        if leader then
+            wobble = self:Wobble()
+        else
+            wobble = self.phys.ambient * (0.6 + energy * (1 - self.steady))
+        end
+    end
+    -- The body stops behind the deepest dent Simulate and the wobble allow (as FrontOffset scales them), so no slice of
+    -- the front ever falls behind it and flattens into the body's straight end.
+    local base = edge - (amp * 1.2 + wobble * 1.5) * intensity - 0.5
+    if not (base > 0) then base = 0 end
 
-    local fa, fb = theme.fillA, theme.fillB
-    if self.inflowTheme then fb = Mix(fb, self.inflowTheme.fillB, self.inflowMix) end
+    local fa1, fa2, fa3, fb1, fb2, fb3
     if theme.Colors then
         -- Animated themes pick their colours each frame from time and progress.
-        local accent
-        fa, fb, accent = theme:Colors(t, w > 0 and edge / w or 0)
+        local fa, fb, accent = theme:Colors(t, w > 0 and edge / w or 0)
+        fa1, fa2, fa3, fb1, fb2, fb3 = fa[1], fa[2], fa[3], fb[1], fb[2], fb[3]
         self.accent = accent
         if accent then
-            self.glow:SetVertexColor(accent[1], accent[2], accent[3])
+            Color(self.glow, accent[1], accent[2], accent[3])
             self:LayerColor(self.swirlA, accent)
             self:LayerColor(self.core, accent)
+        end
+    else
+        local fa, fb = theme.fillA, theme.fillB
+        fa1, fa2, fa3, fb1, fb2, fb3 = fa[1], fa[2], fa[3], fb[1], fb[2], fb[3]
+        local inflow = self.inflowTheme
+        if inflow then
+            -- Mix(fb, inflow.fillB, mix), without a table each update.
+            local ib, mix = inflow.fillB, self.inflowMix
+            fb1, fb2, fb3 = fb1 + (ib[1] - fb1) * mix, fb2 + (ib[2] - fb2) * mix, fb3 + (ib[3] - fb3) * mix
         end
     end
 
@@ -1128,68 +1691,188 @@ function Liquid:Draw(dt)
     self.flick = k
 
     -- Gradient stretched over the whole fill, like the WeakAura; the body stops where the front begins.
+    -- The colours change a little every update (the cut behind the front moves with the wobble, a flicker), so they are
+    -- given to the body and slices again once one has moved by COLOR_STEP, as Color does. min(1, x) is x below 1, else 1.
     local tb = edge > 0 and base / edge or 0
-    self.gradA:SetRGBA(min(1, fa[1] * k), min(1, fa[2] * k), min(1, fa[3] * k), 1)
-    self.gradB:SetRGBA(min(1, Lerp(fa[1], fb[1], tb) * k), min(1, Lerp(fa[2], fb[2], tb) * k),
-        min(1, Lerp(fa[3], fb[3], tb) * k), 1)
-    self.gradC:SetRGBA(min(1, fb[1] * k), min(1, fb[2] * k), min(1, fb[3] * k), 1)
+    local g = self.gradNow
+    local ar, ag, ab = fa1 * k, fa2 * k, fa3 * k
+    if not (ar < 1) then ar = 1 end
+    if not (ag < 1) then ag = 1 end
+    if not (ab < 1) then ab = 1 end
+    local br, bg, bb = (fa1 + (fb1 - fa1) * tb) * k, (fa2 + (fb2 - fa2) * tb) * k, (fa3 + (fb3 - fa3) * tb) * k
+    if not (br < 1) then br = 1 end
+    if not (bg < 1) then bg = 1 end
+    if not (bb < 1) then bb = 1 end
+    local cr, cg, cb = fb1 * k, fb2 * k, fb3 * k
+    if not (cr < 1) then cr = 1 end
+    if not (cg < 1) then cg = 1 end
+    if not (cb < 1) then cb = 1 end
+    -- The middle colour first: it moves with the cut behind the front, the others only with a flicker or a theme's.
+    local g4, g5, g6 = g[4], g[5], g[6]
+    if br - g4 > S or g4 - br > S or bg - g5 > S or g5 - bg > S or bb - g6 > S or g6 - bb > S
+        or ar - g[1] > S or g[1] - ar > S or ag - g[2] > S or g[2] - ag > S or ab - g[3] > S or g[3] - ab > S
+        or cr - g[7] > S or g[7] - cr > S or cg - g[8] > S or g[8] - cg > S or cb - g[9] > S or g[9] - cb > S then
+        g[1] = ar
+        g[2] = ag
+        g[3] = ab
+        g[4] = br
+        g[5] = bg
+        g[6] = bb
+        g[7] = cr
+        g[8] = cg
+        g[9] = cb
+        self.gradA:SetRGBA(ar, ag, ab, 1)
+        self.gradB:SetRGBA(br, bg, bb, 1)
+        self.gradC:SetRGBA(cr, cg, cb, 1)
+        self.gradStamp = self.gradStamp + 1
+    end
+    local stamp = self.gradStamp
 
+    local body, mirror = self.body, self.mirror
     if base >= 0.5 then
-        if self.mirror then
-            self.body:SetGradient("HORIZONTAL", self.gradB, self.gradA)
-        else
-            self.body:SetGradient("HORIZONTAL", self.gradA, self.gradB)
+        if body.gradStamp ~= stamp then
+            body.gradStamp = stamp
+            if mirror then
+                body:SetGradient("HORIZONTAL", self.gradB, self.gradA)
+            else
+                body:SetGradient("HORIZONTAL", self.gradA, self.gradB)
+            end
         end
-        self.body:SetWidth(base)
-        On(self.body)
-    else
-        Off(self.body)
+        if body.sabW ~= base then
+            body.sabW = base
+            body:SetWidth(base)
+        end
+        if not body.sabShown then
+            body.sabShown = true
+            body:Show()
+        end
+    elseif body.sabShown ~= false then
+        body.sabShown = false
+        body:Hide()
     end
 
-    local tipAlpha = (0.25 + 0.5 * min(1, energy)) * k
-    local rowH, back, ends = self.rowH, edge, self.ends
-    for i = 1, self.n do
-        local row, tip = self.rows[i], self.tips[i]
-        local off = self:FrontOffset(i)
-        local right = min(w, edge + off)
+    local e1 = energy -- min(1, energy)
+    if not (e1 < 1) then e1 = 1 end
+    local tipAlpha = (0.25 + 0.5 * e1) * k
+    local rowH, back, ends, n = self.rowH, edge, self.ends, self.n
+    local rows, tips, pos, vel = self.rows, self.tips, self.pos, self.vel
+    local gradB, gradC = self.gradB, self.gradC
+    local aTL, x = self.aTL, base * self.sx
+    -- Each slice's offset down the bar, -(i - 1) * rowH, kept until the slices' height changes.
+    local rowY = self.rowY
+    if self.rowYH ~= rowH then
+        rowY = rowY or {}
+        for i = 1, n do rowY[i] = -(i - 1) * rowH end
+        self.rowY, self.rowYH = rowY, rowH
+    end
+    -- What the slices' tests share: where the liquid ends in a slice dented past the body is the body's end, if it shows.
+    local edgeOn, edgeOff = edge >= 0.5, edge < 0.5
+    local baseEnd = base >= 0.5 and base
+    -- A follower (the fury) draws its leader's front, FrontOffset's sum for the leader worked out here with what it
+    -- shares across slices (the leader's wobble, the tremble's size), when its leader has no leader of its own.
+    local direct = leader and not leader.leader
+    local lpos, lvel, lt, ln, lwob, lint, tr
+    if direct then
+        local lopts = leader.opts
+        lpos, lvel, lt, ln = leader.pos, leader.vel, leader.t, leader.n
+        lwob = lopts.waves and leader:Wobble() or 0
+        lint = lopts.intensity or 1
+        tr = waves and self.tremble * intensity or 0
+    end
+    for i = 1, n do
+        local row, tip = rows[i], tips[i]
+        local off, j
+        if not leader then
+            off = (pos[i] + wobble * (sin(t * 2.3 + i * 0.6) + 0.5 * sin(t * 3.7 - i * 1.1))) * intensity
+        elseif direct then
+            -- The leader's slice at this one's height (SliceAt).
+            j = i
+            if ln ~= n then j = max(1, min(ln, floor((i - 0.5) * ln / n) + 1)) end
+            off = (lpos[j] + lwob * (sin(lt * 2.3 + j * 0.6) + 0.5 * sin(lt * 3.7 - j * 1.1))) * lint
+                + tr * (0.6 * sin(t * 37 + i * 1.7) + 0.4 * sin(t * 53 - i * 2.9))
+        else
+            off = self:FrontOffset(i)
+        end
+        local right = edge + off -- min(w, edge + off)
+        if not (right < w) then right = w end
         local rw = right - base
         -- Where the liquid visibly ends in this slice: a slice dented past the body shows the body's end.
-        local vis = edge >= 0.5 and (rw >= 0.5 and right or base >= 0.5 and base) or nil
+        local vis = edgeOn and (rw >= 0.5 and right or baseEnd) or nil
         ends[i] = vis
         if vis and vis < back then back = vis end
-        if edge < 0.5 or rw < 0.5 then
-            Off(row)
-            Off(tip)
-        else
-            local y = -(i - 1) * rowH
-            if self.mirror then
-                row:SetGradient("HORIZONTAL", self.gradC, self.gradB)
-            else
-                row:SetGradient("HORIZONTAL", self.gradB, self.gradC)
+        if edgeOff or rw < 0.5 then
+            if row.sabShown ~= false then
+                row.sabShown = false
+                row:Hide()
             end
-            row:SetPoint(self.aTL, parent, self.aTL, base * self.sx, y)
-            row:SetWidth(rw)
-            On(row)
+            if tip.sabShown ~= false then
+                tip.sabShown = false
+                tip:Hide()
+            end
+        else
+            local y = rowY[i]
+            if row.gradStamp ~= stamp then
+                row.gradStamp = stamp
+                if mirror then
+                    row:SetGradient("HORIZONTAL", gradC, gradB)
+                else
+                    row:SetGradient("HORIZONTAL", gradB, gradC)
+                end
+            end
+            if row.sabX ~= x or row.sabY ~= y then
+                row.sabX = x
+                row.sabY = y
+                row:SetPoint(aTL, parent, aTL, x, y)
+            end
+            if row.sabW ~= rw then
+                row.sabW = rw
+                row:SetWidth(rw)
+            end
+            if not row.sabShown then
+                row.sabShown = true
+                row:Show()
+            end
             if right < w - 1 then
-                -- Mirrored, the tip's right edge goes where its left edge would.
-                tip:SetPoint(self.aTL, parent, self.aTL, (right - 0.5 - CFG.edgeCore * CFG.edgeW) * self.sx, y + tip.dy)
-                local src = self.leader or self
-                tip:SetAlpha(min(1, tipAlpha + abs(src.vel[src:SliceAt(i, self.n)]) * 0.01))
-                On(tip)
-            else
-                Off(tip)
+                -- The tip hangs on the slice's end (LayoutTips).
+                -- A moving slice glows brighter, as much as Wave Intensity lets it move.
+                local v
+                if not leader then
+                    v = vel[i]
+                elseif direct then
+                    v = lvel[j]
+                else
+                    v = leader.vel[leader:SliceAt(i, n)]
+                end
+                if v < 0 then v = -v end
+                local a = tipAlpha + v * 0.01 * intensity
+                if not (a < 1) then a = 1 end
+                local was = tip.sabA
+                if not was or a - was > S or was - a > S then
+                    tip.sabA = a
+                    tip:SetAlpha(a)
+                end
+                if not tip.sabShown then
+                    tip.sabShown = true
+                    tip:Show()
+                end
+            elseif tip.sabShown ~= false then
+                tip.sabShown = false
+                tip:Hide()
             end
         end
     end
 
-    self.back = max(0, back)
+    if not (back > 0) then back = 0 end -- max(0, back)
+    self.back = back
 
     -- Inside the liquid, back to front: dark cloud pockets, light wisps and the glowing core, then the
     -- magic veins. All drift with the theme's flow, faster and brighter with energy and fill speed.
-    local sw, cl, co = self.swirl, self.clouds, self.coreStyle
     local swirlA, swirlB, cloudDark, cloudLight, core = self.swirlA, self.swirlB, self.cloudDark, self.cloudLight, self.core
-    if self.back >= 1 and opts.swirl then
-        local flow = 0.015 + 0.12 * energy + max(0, self.speed) / 2000
+    if back >= 1 and opts.swirl then
+        local sw, cl, co = self.swirl, self.clouds, self.coreStyle
+        local speed = self.speed -- max(0, speed)
+        if not (speed > 0) then speed = 0 end
+        local flow = 0.015 + 0.12 * energy + speed / 2000
         local fu, fv = sw.flow[1], sw.flow[2]
         -- A rising texture moves up the screen as its v grows; swirlB rises a little slower, for depth.
         local rise = sw.rise / SWIRL_H
@@ -1205,26 +1888,45 @@ function Liquid:Draw(dt)
         -- How fast the veins move on screen, px/s with y up, so bubbles can ride along with them.
         self.flowX, self.flowY = flow * fu * SWIRL_W, sw.rise - flow * fv * SWIRL_H
 
-        -- The light clouds and the second veins trade between swirlB and the third colour, out of step.
-        local mix, vb, vcol, mc = 0.5 + 0.5 * sin(t * 2 * pi / 9), self.theme.swirlB, self.veinC, self.mixColor
-        mc[1], mc[2], mc[3] = Lerp(vb[1], vcol[1], mix), Lerp(vb[2], vcol[2], mix), Lerp(vb[3], vcol[3], mix)
-        self:LayerColor(cloudLight, mc)
+        -- The light clouds and the second veins trade between swirlB and the third colour, out of step (LayerColor
+        -- written out, the colour Lerp's).
+        local mix, vb, vcol = 0.5 + 0.5 * sin(t * 2 * pi / 9), theme.swirlB, self.veinC
+        local vb1, vb2, vb3, vc1, vc2, vc3 = vb[1], vb[2], vb[3], vcol[1], vcol[2], vcol[3]
+        local r, gg, b = vb1 + (vc1 - vb1) * mix, vb2 + (vc2 - vb2) * mix, vb3 + (vc3 - vb3) * mix
+        local lr, lg, lb = cloudLight.r, cloudLight.g, cloudLight.b
+        if r - lr > S or lr - r > S or gg - lg > S or lg - gg > S or b - lb > S or lb - b > S then
+            cloudLight.r, cloudLight.g, cloudLight.b = r, gg, b
+            cloudLight.stamp = cloudLight.stamp + 1
+        end
         mix = 1 - mix
-        mc[1], mc[2], mc[3] = Lerp(vb[1], vcol[1], mix), Lerp(vb[2], vcol[2], mix), Lerp(vb[3], vcol[3], mix)
-        self:LayerColor(swirlB, mc)
+        r, gg, b = vb1 + (vc1 - vb1) * mix, vb2 + (vc2 - vb2) * mix, vb3 + (vc3 - vb3) * mix
+        lr, lg, lb = swirlB.r, swirlB.g, swirlB.b
+        if r - lr > S or lr - r > S or gg - lg > S or lg - gg > S or b - lb > S or lb - b > S then
+            swirlB.r, swirlB.g, swirlB.b = r, gg, b
+            swirlB.stamp = swirlB.stamp + 1
+        end
 
         local cs = cl.scale
         self:DrawLayer(cloudDark, cs / SWIRL_W, cs / SWIRL_H, cl.dark)
         -- Lightning lights the clouds from inside.
-        local storm, room = self.storm * self.headroom, self.headroom
-        self:DrawLayer(cloudLight, cs * 1.4 / SWIRL_W, cs * 1.4 / SWIRL_H, min(1, cl.light * (1 + energy * room + storm * 1.2)))
-        local glow = 0.2 + 0.07 * sin(t * co.pulseRate * 2 * pi) + 0.3 * min(1, energy) * room + 0.15 * storm
-        self:DrawLayer(core, 0.5 / SWIRL_W, 1 / h, min(1, glow * co.alpha * k))
+        local room = self.headroom
+        local storm = self.storm * room
+        local a = cl.light * (1 + energy * room + storm * 1.2)
+        if not (a < 1) then a = 1 end
+        self:DrawLayer(cloudLight, cs * 1.4 / SWIRL_W, cs * 1.4 / SWIRL_H, a)
+        local glow = 0.2 + 0.07 * sin(t * co.pulseRate * 2 * pi) + 0.3 * e1 * room + 0.15 * storm
+        a = glow * co.alpha * k
+        if not (a < 1) then a = 1 end
+        self:DrawLayer(core, 0.5 / SWIRL_W, 1 / h, a)
 
         local pulse = sw.pulse * (0.5 + 0.5 * sin(t * sw.pulseRate * 2 * pi))
-        self:DrawLayer(swirlA, 1 / SWIRL_W, 1 / SWIRL_H, min(1, (0.12 + 0.3 * energy * room + pulse) * sw.alpha * k))
-        self:DrawLayer(swirlB, 0.7 / SWIRL_W, 0.7 / SWIRL_H,
-            min(1, (0.08 + 0.22 * energy * room + 0.05 * sin(t * 1.3) + pulse * 0.6) * sw.alpha * k))
+        local swa = sw.alpha
+        a = (0.12 + 0.3 * energy * room + pulse) * swa * k
+        if not (a < 1) then a = 1 end
+        self:DrawLayer(swirlA, 1 / SWIRL_W, 1 / SWIRL_H, a)
+        a = (0.08 + 0.22 * energy * room + 0.05 * sin(t * 1.3) + pulse * 0.6) * swa * k
+        if not (a < 1) then a = 1 end
+        self:DrawLayer(swirlB, 0.7 / SWIRL_W, 0.7 / SWIRL_H, a)
     else
         self.flowX, self.flowY = 0, 0
         HideLayer(cloudDark)
@@ -1237,14 +1939,33 @@ function Liquid:Draw(dt)
     -- Height shading is part of the colour, so it stays when the swirl is off. The hot base burns brighter
     -- with energy; DrawLayer hides a layer whose alpha is 0.
     local sh = self.shade
-    self:DrawLayer(self.shadeHot, 0, -1 / h, min(1, sh.hot * k * k * (1 + 0.5 * min(1, energy))))
-    self:DrawLayer(self.shadeDark, 0, 1 / h, sh.dark * (1 - 0.3 * min(1, energy)))
+    local a = sh.hot * k * k * (1 + 0.5 * e1)
+    if not (a < 1) then a = 1 end
+    self:DrawLayer(self.shadeHot, 0, -1 / h, a)
+    self:DrawLayer(self.shadeDark, 0, 1 / h, sh.dark * (1 - 0.3 * e1))
 
+    local glowTex = self.glow
     if edge > 1 and edge < w - 1 then
-        self.glow:SetPoint("CENTER", parent, self.aL, edge * self.sx, 0)
-        self.glow:SetAlpha(min(1, (0.12 + 0.55 * energy) * k))
-        On(self.glow)
-    else
-        Off(self.glow)
+        -- Place, Alpha and On written out.
+        local gx = edge * self.sx
+        if glowTex.sabX ~= gx or glowTex.sabY ~= 0 then
+            glowTex.sabX = gx
+            glowTex.sabY = 0
+            glowTex:SetPoint("CENTER", parent, self.aL, gx, 0)
+        end
+        a = (0.12 + 0.55 * energy) * k
+        if not (a < 1) then a = 1 end
+        local was = glowTex.sabA
+        if not was or a - was > S or was - a > S then
+            glowTex.sabA = a
+            glowTex:SetAlpha(a)
+        end
+        if not glowTex.sabShown then
+            glowTex.sabShown = true
+            glowTex:Show()
+        end
+    elseif glowTex.sabShown ~= false then
+        glowTex.sabShown = false
+        glowTex:Hide()
     end
 end

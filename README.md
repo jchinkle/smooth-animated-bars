@@ -7,8 +7,8 @@ target's, your party and raid, the Personal Resource Display and nameplates. It'
 [Smooth Experience Bar](https://www.curseforge.com/wow/addons/smooth-experience-bar), with waves, swirls, bubbles,
 sparkles and lightning.
 
-Your frames stay the game's own; only the fill changes. A short setup on your first login lets you pick a look, or
-skip it.
+Your frames stay the game's own; only the fill changes, unless you make their bars taller. A short setup on your first
+login lets you pick a look, or skip it.
 
 ## What you get
 
@@ -16,6 +16,7 @@ skip it.
 - **Raid frames (optional):** health and power for every raid member, and for your party in raid-style frames.
 - **Nameplates (optional):** enemy and friendly nameplates, with your DoTs on every mob that has them.
 - **The Personal Resource Display:** the game's extra health and power bars, with everything your own frame gets.
+- **Bar Height (optional):** make any frame's health and power bars taller, the frame drawn from the game's own art.
 - **The breath and fatigue bars:** the liquid in the bars the game shows under water and out in open sea, with
   bubbles rising off the breath bar and drops falling off the fatigue bar as they run out.
 - **Every power type:** mana, rage, energy and focus, in the game's colours.
@@ -149,7 +150,7 @@ default, under Breath and Fatigue in the editor:
 <p align="center"><em>Druid: Moonfire on the target, Rejuvenation ticking, and Healing Touch landing.</em></p>
 
 On by default, under Heal Marker in the editor. The health your own heals will still restore shows ahead of your
-health:
+health, and ahead of your party and raid members' health on the party and raid-style frames:
 
 - **Colours:** gold for priest and paladin heals, green for druid and shaman heals and bandages. Two at once show
   side by side.
@@ -158,10 +159,15 @@ health:
 - **Bandages** tick every second. If damage interrupts one, the rest drops away.
 - **It uses your spells' tooltips,** as WoW Forever hides your health and each heal's size from addons. Healing past
   full is cut off at the end of the bar.
-- **Your own heals on yourself only.** Heals from others depend on their gear, so they keep the game's bar. Yours
-  replace the game's flat teal bar while they show.
+- **On yourself, your party and your raid.** On party and raid members it shows while their health has the liquid.
+  Raid-style frames show all your heals on someone in one colour, the first heal's.
+- **Other players' heals** show too, as a silvery teal liquid after yours, while another player is casting a heal on
+  someone. The size is the game's own prediction, the same one its flat bar shows.
+- **It takes over the game's bars:** the game's flat prediction bars for your heals and others' stay hidden while the
+  marker shows.
 
-It reads English spell text, so on other client languages it may miss your heals, food or drink.
+It reads spell text in English, French, German, Spanish, Portuguese, Russian, Korean and Chinese. Tranquility and
+food that restores a share of your health each second don't show.
 
 ## Food and drink
 
@@ -218,6 +224,23 @@ On by default, under Rage Fury in the editor.
 - **It shows exactly as far as your rage goes,** as the game itself fades it in. It works on any rage bar: yours, a
   druid's in Bear Form, your target's.
 
+## Bar Height
+
+<p align="center"><img src="https://raw.githubusercontent.com/Jordanburch101/smooth-animated-bars/refs/heads/main/branding/gallery/tall.webp" alt="A mage's player frame with its health and mana bars growing to twice their height, the portrait ring growing with them, then shrinking back to the game's size and settling in between, the liquid flowing in the bars throughout"></p>
+<p align="center"><em>Mage: the health and mana bars from the game's height up to twice it, settling in between.</em></p>
+
+Off to start with: each frame keeps the game's heights until you change them, with Health Bar Height and Power Bar
+Height on its page in the editor. It works on your player, target, focus, pet, target of target and party frames.
+
+- **Drawn from the game's own art,** cut and stretched to fit. The portrait's ring grows once the bars would reach
+  past it.
+- **Your player, target and focus frames grow upward,** so your target's debuffs and cast bar below stay clear. With
+  Buffs on Top, the target and focus grow downward instead. The pet, target of target and party frames grow downward,
+  party members only as far as the gap between them.
+- **Everything the game shows stays:** name, level, portrait, icons, the combat glow, incoming heals, shields, the
+  mana a spell will cost, and the heal marker, Shield and Weakened Soul.
+- **Back at the game's heights,** the game's own frame shows again.
+
 ## Make it yours
 
 <p align="center"><img src="https://raw.githubusercontent.com/Jordanburch101/smooth-animated-bars/refs/heads/main/branding/gallery/themes.png" alt="The player frame's health in eight colours: Game Colour, Class Color, Fire, Frost, Arcane, Fel, Cosmic and Void" width="760"></p>
@@ -241,9 +264,9 @@ bar's.
 - **Class Color** shows each unit's class. On a mob, Class Color on Mobs picks what shows instead: Reaction (red,
   yellow or green), Game Colour, Mob's Class or Your Class.
 - **Nameplates:** enemy and friendly nameplates, each with its own colour, and Your DoTs on Nameplates with their
-  Kill Icon.
+  Kill Icon. Grey When Tagged by Others (also under Target).
 - **Effects tab:** Liquid Waves, Magic Swirl, Bubbles, Sparkles, Theme Particles and Lightning, for every bar. A bar
-  can have its own on its Effects tab.
+  can have its own on its Effects tab. Animation Frame Rate: how often a moving liquid redraws (60 by default).
 - **Combat tab:** DoT Marker and its Kill Icon, Heal Marker (play Healing to see it), Mana Regen Build-Up and Rage
   Fury.
 - **Other Addons tab:** Other Addons' Bars (on to start with), and Your Colours on Their Bars (off to start with),

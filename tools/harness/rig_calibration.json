@@ -1,0 +1,376 @@
+{
+ "costs": {
+  "set": 0.19286923938160458,
+  "get": 0.13920585048246256,
+  "bar": 0.17964999936521053,
+  "other": 0.0,
+  "api": 0.9640403448504208,
+  "lua": 28.30272641566415
+ },
+ "kinds": [
+  "set",
+  "get",
+  "bar",
+  "other",
+  "api",
+  "lua"
+ ],
+ "fits": [
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "bars",
+   "game": 1.251464858925911,
+   "rig": 1.273258122993363
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "all liquids > drawing",
+   "game": 0.4872263556107911,
+   "rig": 0.5007477608441547
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "bars > inflow, build-up, fury",
+   "game": 0.375954446667672,
+   "rig": 0.47093176717681307
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "all liquids > lightning, bubbles, motes",
+   "game": 0.31207017361342,
+   "rig": 0.3950996614731296
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "Bar Height: poll",
+   "game": 0.115426789589404,
+   "rig": 0.06567169944715144
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "Bar Height: each frame",
+   "game": 0.0756125815107675,
+   "rig": 0.12270071401834451
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "all liquids > waves and what they throw",
+   "game": 0.0752731021291651,
+   "rig": 0.08337267385786971
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "heal marker",
+   "game": 0.04488676792483397,
+   "rig": 0.02429276655850802
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "bars > size and game fill",
+   "game": 0.041866919817706,
+   "rig": 0.03204326220789573
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "bars > is it seen",
+   "game": 0.02889707156834789,
+   "rig": 0.02379953772826655
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "DoT marker",
+   "game": 0.01916540132879952,
+   "rig": 0.009709186997068693
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "bars > looks and texts",
+   "game": 0.01883036891350002,
+   "rig": 0.014042485443988915
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "Weakened Soul",
+   "game": 0.01123492409214539,
+   "rig": 0.008251253903505569
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "shield",
+   "game": 0.009635032479875518,
+   "rig": 0.008947573774569591
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "bars > feed values",
+   "game": 0.009165292747173289,
+   "rig": 0.00798159139292361
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "bars: events",
+   "game": 0.004542624759699931,
+   "rig": 0.006976890827737951
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "DoT tracking: events",
+   "game": 0.002861496735840971,
+   "rig": 7.156353420967748e-05
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "heal tracking: events",
+   "game": 0.001588069407548149,
+   "rig": 0.00010299963241137986
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "Bar Height: events",
+   "game": 0.0001986984834236592,
+   "rig": 0.0003440491908540156
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "Weakened Soul: events",
+   "game": 9.826464485579095e-05,
+   "rig": 3.591622013293965e-05
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "mana build-up: events",
+   "game": 9.338395294294958e-05,
+   "rig": 5.002885106671874e-05
+  },
+  {
+   "when": "2026-11-26 16:35:30",
+   "scenario": "fight",
+   "fps": 92,
+   "part": "shield: events",
+   "game": 5.379609294930663e-05,
+   "rig": 2.79563558113564e-05
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "bars",
+   "game": 1.772029961699026,
+   "rig": 1.786188802674825
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "all liquids > drawing",
+   "game": 0.7405649169172887,
+   "rig": 0.8337130327936453
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "bars > inflow, build-up, fury",
+   "game": 0.5593834826853913,
+   "rig": 0.4912101927905949
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "all liquids > lightning, bubbles, motes",
+   "game": 0.5573179255860945,
+   "rig": 0.5438949472627027
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "Bar Height: poll",
+   "game": 0.138664020490135,
+   "rig": 0.08200754455933518
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "all liquids > waves and what they throw",
+   "game": 0.09879910375412539,
+   "rig": 0.10596649939921061
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "Bar Height: each frame",
+   "game": 0.07883137018060868,
+   "rig": 0.12228177371752874
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "heal marker",
+   "game": 0.04685275293838963,
+   "rig": 0.0254799875403564
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "bars > size and game fill",
+   "game": 0.04014084508664019,
+   "rig": 0.03212640343882617
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "bars > is it seen",
+   "game": 0.02893252226210434,
+   "rig": 0.024354433512056285
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "bars > looks and texts",
+   "game": 0.02311984634697056,
+   "rig": 0.015351554519961492
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "DoT marker",
+   "game": 0.02017003838712213,
+   "rig": 0.010070970409415939
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "Weakened Soul",
+   "game": 0.01134699107971753,
+   "rig": 0.008458976291549151
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "bars: events",
+   "game": 0.01115544173728183,
+   "rig": 0.008273437744800853
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "shield",
+   "game": 0.01003713191280597,
+   "rig": 0.008662022298472377
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "bars > feed values",
+   "game": 0.009665044985721115,
+   "rig": 0.008116084560549424
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "DoT tracking: events",
+   "game": 0.005265813072840474,
+   "rig": 8.07797164501825e-05
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "heal tracking: events",
+   "game": 0.003783098594899672,
+   "rig": 0.00011967246858684594
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "Bar Height: events",
+   "game": 0.0002674775892122149,
+   "rig": 0.00039310166838458854
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "Weakened Soul: events",
+   "game": 0.0002267605669214539,
+   "rig": 3.147705717605559e-05
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "mana build-up: events",
+   "game": 0.0002126760599555188,
+   "rig": 6.26369431064636e-05
+  },
+  {
+   "when": "2026-11-26 16:35:58",
+   "scenario": "fight",
+   "fps": 78,
+   "part": "shield: events",
+   "game": 9.436621098145938e-05,
+   "rig": 3.11598859302791e-05
+  }
+ ],
+ "since": "2026-11-26 16:30",
+ "ref": "d91ddc8",
+ "measured": "2026-11-26 16:29:47",
+ "casts": 36.0
+}

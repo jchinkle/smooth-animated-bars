@@ -39,12 +39,13 @@ def to_py(v):
     return v
 
 
-def load_log(path):
+def load_log(path, key="perfLog"):
+    """The saved list under key: perfLog (/sab perf's reports) or perfCalib (/sab perf calib's)."""
     lua = LuaRuntime(unpack_returned_tuples=True)
     with open(path, encoding="utf-8") as f:
         lua.execute(f.read())  # plain assignments written by the client
     db = lua.globals().SmoothAnimatedBarsDB
-    return to_py(db["perfLog"]) if db is not None and db["perfLog"] is not None else []
+    return to_py(db[key]) if db is not None and db[key] is not None else []
 
 
 def ms(x):
@@ -75,14 +76,14 @@ def report(log, source):
             zone += " *"
         rows.append((snap, secs))
         out.append(f"{snap.get('when', '?'):<20} {zone[:26]:<26} {plates:6d} {ms(unit)}  {ms(plate)}  {per}  "
-                   f"{peak:7.2f}  {fps:3.0f}  {share:6.1f}%  {snap.get('note') or ''}")
+                   f"{peak:7.2f}  {fps:3.0f}  {share:6.1f}%  {snap.get('note') or ''}{'  [try: ' + snap['try'] + ']' if snap.get('try') else ''}")
     out.append("")
     out.append("ms are the liquid's own updates per frame, averaged over the 10 seconds before each /sab perf.")
     out.append("Frame % is that share of the frame time at the fps then. * = in combat.")
     out.append("The client drawing the textures is not in these numbers: compare fps with plates on and off.")
     # Then each report second by second.
     for i, (snap, secs) in enumerate(rows, 1):
-        out += ["", f"--- {i}. {snap.get('when', '?')}  {snap.get('note') or ''}".rstrip()]
+        out += ["", f"--- {i}. {snap.get('when', '?')}  {snap.get('note') or ''}{'  [try: ' + snap['try'] + ']' if snap.get('try') else ''}".rstrip()]
         out.append(f"plates {'on' if snap.get('platesOn') else 'off'} (at most {snap.get('maxPlates', '?')}, idle "
                    f"{snap.get('plateIdleFps', '?')} fps), textures in live liquids {snap.get('textures', '?')}, "
                    f"addon memory {snap.get('memoryKB', 0):.0f} KB, version {snap.get('version') or '?'}")
@@ -98,6 +99,24 @@ def report(log, source):
                           f" {s.get('addonMs', 0) / f:.3f} ({s.get('addon', 0)})")
             out.append(f"  {ago:5d}  {s['frames']:6d}  {s['units']:5d}  {s['plates']:6d}  {s['unitMs'] / f:13.3f}  "
                        f"{s['plateMs'] / f:14.3f}  {s['peak']:7.2f}{groups}")
+        # Every part of the addon, timed over the 10 seconds after this /sab perf, and the game's own profiler's figure.
+        parts = snap.get("parts")
+        if parts:
+            pf = snap.get("partsFrames") or 1
+            out.append(f"  every part over the next 10 s ({pf} frames): {snap.get('partsMs', 0):.3f} ms a frame in all")
+            for p in parts:
+                out.append(f"    {p.get('part', '?'):<36} {p.get('ms', 0):7.3f} ms a frame  {p.get('calls', 0):7d} calls")
+            if snap.get("profilerMs") is not None:
+                out.append(f"  the game's profiler for the whole addon: {snap['profilerMs']:.3f} ms a frame")
+            slowest = snap.get("slowest")
+            if slowest:
+                worst = sorted(slowest.get("parts") or [], key=lambda p: -p.get("ms", 0))[:6]
+                out.append(f"  slowest frame: {slowest.get('ms', 0):.2f} ms in our parts: "
+                           + ", ".join(f"{p.get('part', '?')} {p.get('ms', 0):.2f}" for p in worst))
+            spikes = snap.get("spikes")
+            if spikes:
+                out.append(f"  the game's profiler meanwhile: {spikes.get('CountTimeOver5Ms', 0)} frames over 5 ms, "
+                           f"{spikes.get('CountTimeOver10Ms', 0)} over 10 ms")
     return out
 
 
