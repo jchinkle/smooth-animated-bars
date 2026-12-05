@@ -942,14 +942,17 @@ local settingsView = setmetatable({}, {
 -- The public entry point, a global table: a unit frame addon that hides the game's frames can hand us its own bars.
 -- README.md, "For addon authors", is the contract; this is a summary.
 --   SmoothAnimatedBars.AddBar(bar, unit, kind [, options]) -> true if taken, false if declined
---     bar: a horizontal StatusBar (its value may be secret); unit: "player", "target", "party1"...; kind: "health" or
---     "power". Calling it again with the same arguments does nothing; with a new unit the liquid follows it.
+--     bar: a horizontal StatusBar (its value may be secret); unit: "player", "target", "party1"..., or a nameplate's
+--     token ("nameplate3", health only, since apiVersion 2); kind: "health" or "power". Calling it again with the same
+--     arguments does nothing; with a new unit the liquid follows it.
 --     options: theme (nil keeps the bar's own colour; "settings" takes this addon's colour settings for that unit; or a
 --     theme key, an unknown one meaning the bar's own colour), mask (a MaskTexture, taken the first time), level (whole
 --     frame levels above the bar, 0 to 20, 1 by default), spill (true lets motes fly past the bar's edges), name (the
 --     addon's name, for /sab perf and /sab debug). Bad arguments raise an error in the caller.
---     Declined: a vertical bar, one of this addon's own bars, a nameplate unit, a bar inside one of the game's aura
---     buttons (forbidden once an aura is assigned), or more than ten party and raid members' bars at once.
+--     Declined: a vertical bar, one of this addon's own bars, a nameplate's power, a bar inside one of the game's aura
+--     buttons (forbidden once an aura is assigned), more than ten party and raid members' bars at once, or a new
+--     nameplate while 25 show (counted when a plate is first handed over). A nameplate on an enemy gets the player's
+--     DoTs with Enemy Nameplates and Your DoTs on Nameplates on.
 --   SmoothAnimatedBars.RemoveBar(bar) -> true if it was added: the bar's own fill comes back.
 --   SmoothAnimatedBars.HasBar(bar): added and not removed. IsLive(bar): its liquid is showing now.
 --   SmoothAnimatedBars.IsEnabled(): whether the player allows other addons' bars (externalBars).
@@ -958,7 +961,8 @@ local settingsView = setmetatable({}, {
 -- A bar that fills from the right (SetReverseFill) is followed from its fill's left edge, and its colour, fill
 -- direction, orientation and level are looked at again ten times a second. Calls made before this addon has loaded its
 -- settings are kept and done once it has; a bar goes live once the player is in the world.
-local API_VERSION = 1
+-- 2: nameplate tokens are taken (a nameplate's health), where 1 declined them.
+local API_VERSION = 2
 local early = {}     -- bar -> its AddBar arguments, from calls made before the settings loaded
 local failed = {}    -- bar -> true once an error adding it has been reported, until it is added again
 local callbacks = {} -- functions to tell when the externalBars setting changes
@@ -969,7 +973,7 @@ function api.AddBar(bar, unit, kind, options)
     local bad = ns.Bars.CheckAddBar(bar, unit, kind, options)
     if bad then error(bad, 2) end
     if not db then
-        if ns.Bars.Declined(bar, unit) then return false end
+        if ns.Bars.Declined(bar, unit, kind) then return false end
         early[bar] = { unit, kind, options }
         return true
     end
@@ -1054,6 +1058,65 @@ local function AddEarlyBars()
 end
 
 local events = CreateFrame("Frame")
+
+-- The credit, in the editor and in What's New, and its link (as Road to Sixty's). The game can't open a browser, so a
+-- click shows the address selected in a box, to copy with Ctrl+C. The dialog is registered at the first click.
+Core.PATREON = "https://www.patreon.com/Hotdoghands"
+Core.LINK_POPUP = {
+    text = "Press Ctrl+C to copy the link, then paste it into your browser.",
+    button1 = "Close",
+    hasEditBox = true,
+    editBoxWidth = 280,
+    OnShow = function(dialog, data)
+        local box = dialog.GetEditBox and dialog:GetEditBox() or dialog.editBox
+        box:SetText(data or Core.PATREON)
+        box:HighlightText()
+        box:SetFocus()
+    end,
+    -- Read only: typing puts the link back, selected.
+    EditBoxOnTextChanged = function(box, data)
+        if box:GetText() ~= (data or Core.PATREON) then
+            box:SetText(data or Core.PATREON)
+            box:HighlightText()
+        end
+    end,
+    EditBoxOnEnterPressed = function(box) box:GetParent():Hide() end,
+    EditBoxOnEscapePressed = function(box) box:GetParent():Hide() end,
+    -- Shown over What's New and the editor; the dialog frame is shared, so its strata goes back.
+    OnHide = function(dialog) dialog:SetFrameStrata("DIALOG") end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+}
+
+-- A line of text in font on parent that copies the link when clicked: it lights up under the mouse, with a tooltip
+-- saying so.
+function Core.CreditButton(parent, font, text)
+    local button = CreateFrame("Button", nil, parent)
+    local label = button:CreateFontString(nil, "OVERLAY", font)
+    label:SetPoint("CENTER")
+    label:SetText(text)
+    button.label = label
+    button:SetSize(label:GetStringWidth() + 4, label:GetStringHeight() + 4)
+    local r, g, b = label:GetTextColor()
+    button:SetScript("OnEnter", function(self)
+        label:SetTextColor(1, 1, 1)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Support Smooth Animated Bars")
+        GameTooltip:AddLine("Click to copy the Patreon link.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    button:SetScript("OnLeave", function()
+        label:SetTextColor(r, g, b)
+        GameTooltip:Hide()
+    end)
+    button:SetScript("OnClick", function()
+        StaticPopupDialogs.SMOOTHANIMATEDBARS_LINK = StaticPopupDialogs.SMOOTHANIMATEDBARS_LINK or Core.LINK_POPUP
+        local dialog = StaticPopup_Show("SMOOTHANIMATEDBARS_LINK", nil, nil, Core.PATREON)
+        if dialog then dialog:SetFrameStrata("FULLSCREEN_DIALOG") end
+    end)
+    return button
+end
 
 -- The editor (Editor.lua), at a section ("pet", "party"...) if one is given. It is a window of ours, so unlike the
 -- game's settings panel it opens in combat too.

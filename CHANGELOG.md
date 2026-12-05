@@ -4,7 +4,7 @@ Player-facing notes for each release. Write for players: what they can now
 do or see, and what was broken and now works. Leave out internal changes.
 Sections are `### New` and `### Fixed`; skip one that would be empty.
 
-## 1.16.0
+## 1.17.0
 
 ### New
 - **Breath bar**: the bar the game shows while you hold your breath under
@@ -19,6 +19,22 @@ Sections are `### New` and `### Fixed`; skip one that would be empty.
   fills with the liquid too, in its own gold or any theme. As fatigue runs
   out, drops gather under its front and fall away. Turn it, or the drips,
   off under Breath and Fatigue in the editor.
+
+## 1.16.1
+
+### Fixed
+- Fixed an issue with the nameplates' kill icon not moving.
+- What's New and the editor now say who made Smooth Animated Bars, with a
+  link to support it on Patreon: click it to copy the address.
+
+## 1.16.0
+
+### New
+- **Your DoTs on other addons' nameplates**: nameplate addons can now hand
+  their plates over the way unit frame addons hand over their bars, so your
+  DoTs show on every enemy's plate, not only your target's (with Enemy
+  Nameplates and Your DoTs on Nameplates on). It needs a version of the
+  nameplate addon that does this.
 
 ## 1.15.0
 
