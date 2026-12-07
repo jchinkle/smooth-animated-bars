@@ -20,6 +20,12 @@ Sections are `### New` and `### Fixed`; skip one that would be empty.
   out, drops gather under its front and fall away. Turn it, or the drips,
   off under Breath and Fatigue in the editor.
 
+## 1.16.2
+
+### Fixed
+- With a Bar Height set, targeting a companion pet no longer shows an empty
+  level circle beside its portrait.
+
 ## 1.16.1
 
 ### Fixed
