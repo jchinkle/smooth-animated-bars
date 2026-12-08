@@ -815,11 +815,14 @@ end
 -- Second value, why (for /sab heals): "heal", "helpful" (no text to read, the game calls it helpful), "no heal",
 -- "no text", "unreadable", "not a healer". The class is asked first, so a mage's casts read no spell text, and what a
 -- spell's text says is kept by its ID (every language's readers may run over it).
+-- "a secret spell": a healer's, its ID kept secret (seen in game for every other member's cast), for the caller to
+-- judge by its target (HealMarker.lua).
 local castKinds = {} -- spell ID -> "heal" or "no heal", once its text has been read
 function Heals.CastSchool(unit, spellID)
-    if spellID == nil or isSecret(spellID) then return nil, "unreadable" end
-    local okClass, _, class = pcall(UnitClass, unit)
-    if not readable(okClass, class) or not CLASS_SCHOOLS[class] then return nil, "not a healer" end
+    local school = Heals.ClassSchool(unit)
+    if not school then return nil, "not a healer" end
+    if spellID == nil then return nil, "unreadable" end
+    if isSecret(spellID) then return nil, "a secret spell" end
     local why = castKinds[spellID]
     if not why then
         local ok, name, desc = pcall(spellNameAndDescription, spellID)
@@ -843,8 +846,42 @@ function Heals.CastSchool(unit, spellID)
         end
     end
     if why == "no heal" then return nil, why end
-    return CLASS_SCHOOLS[class], why
+    return school, why
 end
+
+-- The school of a unit's heals by its class (a priest's or paladin's Holy, a druid's or shaman's Nature), or nil for
+-- another class or one kept secret.
+function Heals.ClassSchool(unit)
+    local okClass, _, class = pcall(UnitClass, unit)
+    if not readable(okClass, class) then return nil end
+    return CLASS_SCHOOLS[class]
+end
+
+-- How long a spell's heal over time lasts, in seconds, or nil for none (or text not read yet: asked again next time).
+-- For the look of others' heals: a druid's Rejuvenation is instant and Regrowth's heal goes on after its cast.
+local hotOf = {} -- spell ID -> { amount, seconds }, or false for none, once its text has been read
+function Heals.HotOf(spellID)
+    if spellID == nil or isSecret(spellID) then return nil end
+    local known = hotOf[spellID]
+    if known ~= nil then
+        if known then return known[1], known[2] end
+        return nil
+    end
+    local ok, name, desc = pcall(spellNameAndDescription, spellID)
+    if not ok or not name or type(desc) ~= "string" or isSecret(desc) or desc == "" then
+        if C_Spell and C_Spell.RequestLoadSpellData then pcall(C_Spell.RequestLoadSpellData, spellID) end
+        return nil
+    end
+    local over, duration = readHeal(desc)
+    hotOf[spellID] = (over and duration) and { over, duration } or false
+    return over and duration and over or nil, over and duration or nil
+end
+
+function Heals.HotSeconds(spellID)
+    local _, seconds = Heals.HotOf(spellID)
+    return seconds
+end
+Heals.TICK_INTERVAL = TICK_INTERVAL
 
 -- For the tests: the English readers, and the ones that try every language.
 Heals.parseHeal = parseHeal

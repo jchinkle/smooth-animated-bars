@@ -1134,6 +1134,30 @@ hp.execute("__player.realm = 'Mockrealm'; __units.party3 = nil")
 check(any("party1: health on the way 830 (Renew 830)" in m for m in hp.eval("__ns.Heals.Debug(5)").values())
       and any("Heal marker (party health on party1)" in m for m in hp.eval("__ns.HealMarker.Debug()").values()),
       "/sab heals lists each member's heals and their markers")
+# Others' heals over time from ticks (OthersHots): the player's own heals land on members too, and are no other
+# player's ticks: a heal over time of theirs ticking, and their own 3 s casts landing, the events in either order.
+RUNS = "__ns.HealMarker.OthersHots.runs[UnitGUID('{}')]"
+hp.execute("__combat = true; __fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(55), 1)")
+run(hp, 3)
+hp.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(55), 1)")
+run(hp, 0.3)
+check(hp.eval("__for('party1')") > 0 and hp.eval(RUNS.format("party1")) is None and not hp.eval("__pm(1).hots.pool.shown"),
+      "the player's own Renew ticking on a member is not taken for another player's heal over time")
+for order, label in (("cast", "the cast's end first"), ("heal", "the heal first")):
+    for n in range(2):
+        if order == "cast":
+            hp.execute(f"__fire('UNIT_SPELLCAST_START', 'player', 'Cast-G{n}', 2061); "
+                       f"__fire('UNIT_SPELLCAST_STOP', 'player', 'Cast-G{n}', 2061); "
+                       "__fire('UNIT_COMBAT', 'party2', 'HEAL', '', __secret(220), 1)")
+        else:
+            hp.execute(f"__fire('UNIT_SPELLCAST_START', 'player', 'Cast-H{n}', 2061); "
+                       "__fire('UNIT_COMBAT', 'party2', 'HEAL', '', __secret(220), 1); "
+                       f"__fire('UNIT_SPELLCAST_STOP', 'player', 'Cast-H{n}', 2061)")
+        run(hp, 3)
+    check(hp.eval(RUNS.format("party2")) is None and not hp.eval("__pm(2).hots.pool.shown"),
+          f"the player's own heals cast a tick apart, landing on a member ({label}): no other player's heal over time")
+hp.execute("__combat = false")
+run(hp, 1)
 hp.execute("__settings.heals:SetValue(false)")
 run(hp, 0.3)
 check(not hp.eval("__pm(1).clip.shown") and hp.eval("__pbar(1).MyHealPredictionBar.Fill:GetAlpha()") == 1,
@@ -2543,13 +2567,50 @@ FILL = "string.format('%.2f %.2f %.2f', unpack(__ns.Bars.stateOf[{}].liquid.them
 check(tf.eval(FILL.format(ST + ".player.f.health")) == tf.eval(FILL.format("PlayerFrame.healthbar"))
       and tf.eval(FILL.format(ST + ".player.f.power")) != "1.00 1.00 1.00",
       "with Game Colour a taller frame's liquid takes the game's colours, as at the game's heights, not a white one")
+# Asked for: Edit Mode's box round the taller frame, not the game's smaller one. Still anchored to the game's frame by
+# TOPLEFT then BOTTOMRIGHT (Edit Mode reads GetPoint(1) and (2) as offsets from it to snap and clamp), widened to ours.
+BOX = "(function(f) local t = {{}} for i = 1, f.Selection:GetNumPoints() do local p, rel, rp, x, y = f.Selection:GetPoint(i) " \
+      "t[#t + 1] = string.format('%s %s %s %.2f %.2f', p, tostring(rel == f), rp, x, y) end return table.concat(t, ', ') end)({})"
+check(tf.eval(BOX.format("TargetFrame")) == "TOPLEFT true TOPLEFT 20.00 -10.00, BOTTOMRIGHT true BOTTOMRIGHT -20.00 18.00",
+      "the target's Edit Mode box grows up with it (6 taller), still anchored to the game's frame")
+check(tf.eval(BOX.format("FocusFrame")) == "TOPLEFT true TOPLEFT 20.00 -16.00, BOTTOMRIGHT true BOTTOMRIGHT -20.00 18.00",
+      "a frame at the game's heights keeps the game's box")
 tf.execute("TargetFrame.buffsOnTop = true")
 run(tf, 0.3)
 check(tf.eval(ST + ".target.f.points.TOPLEFT.rel == TargetFrame") and tf.eval(ST + ".target.f.points.BOTTOMLEFT") is None,
       "with Buffs on Top (the game puts the target's auras above its art) it grows down instead, clear of them")
+check(tf.eval(BOX.format("TargetFrame")) == "TOPLEFT true TOPLEFT 20.00 -16.00, BOTTOMRIGHT true BOTTOMRIGHT -20.00 12.00",
+      "and its Edit Mode box grows down with it")
 tf.execute("TargetFrame.buffsOnTop = false")
 run(tf, 0.3)
 check(tf.eval(ST + ".target.f.points.BOTTOMLEFT.rel == TargetFrame"), "and up again without")
+# The box given back: at the game's heights, left for after combat, and the game's own read again when it anchors anew.
+eb = session("{ setupDone = true, petHealthHeight = 21, petPowerHeight = 7 }")
+run(eb, 0.5)
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT -8.10 -1.60, BOTTOMRIGHT true BOTTOMRIGHT -4.00 -5.40",
+      "the pet's Edit Mode box grows down with it (10 taller) and takes in its grown ring")
+eb.execute("__combat = true; __settings.petHealthHeight:SetValue(11)")
+run(eb, 0.5)
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT -8.10 -1.60, BOTTOMRIGHT true BOTTOMRIGHT -4.00 -5.40",
+      "back at the game's heights in combat, the box is left as it is")
+eb.execute("__combat = false; __fire('PLAYER_REGEN_ENABLED')")
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT 4.00 -3.00, BOTTOMRIGHT true BOTTOMRIGHT -4.00 6.00",
+      "and given back exactly as the game had it once combat ends")
+eb.execute("PetFrame.Selection:ClearAllPoints(); PetFrame.Selection:SetPoint('TOPLEFT', PetFrame, 'TOPLEFT', 2, -1);"
+           " PetFrame.Selection:SetPoint('BOTTOMRIGHT', PetFrame, 'BOTTOMRIGHT', -2, 4); __settings.petHealthHeight:SetValue(21)")
+run(eb, 1.5)
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT -8.10 -1.00, BOTTOMRIGHT true BOTTOMRIGHT -2.00 -6.00",
+      "taller again, the box is widened from the game's own insets as they are now")
+eb.execute("PetFrame.Selection:ClearAllPoints(); PetFrame.Selection:SetPoint('TOPLEFT', PetFrame, 'TOPLEFT', 4, -3);"
+           " PetFrame.Selection:SetPoint('BOTTOMRIGHT', PetFrame, 'BOTTOMRIGHT', -4, 6)")
+run(eb, 1.5)
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT -8.10 -1.60, BOTTOMRIGHT true BOTTOMRIGHT -4.00 -5.40",
+      "the game anchoring its box anew while ours shows (as at login): widened again within a second")
+eb.execute("__settings.petHealthHeight:SetValue(11)")
+run(eb, 0.5)
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT 4.00 -3.00, BOTTOMRIGHT true BOTTOMRIGHT -4.00 6.00",
+      "and that one given back")
+check(not any("rror" in m for m in chat(eb)), "no errors")
 check(tf.eval("#" + ST + ".target.carried") >= 2
       and tf.eval("TargetFrame.TargetFrameContent.TargetFrameContentContextual.HighLevelTexture.alpha") == 0,
       "the icons round the portrait (the high level skull, the elite dragon) are carried to ours")
@@ -3966,6 +4027,11 @@ check(hm.eval("__heal()") == 0, "and dying drops every heal")
 hm.execute("SlashCmdList.SMOOTHANIMATEDBARS('heals')")
 check(any("Heal marker (health): on" in m for m in chat(hm)) and any("HOT Renew" in m for m in chat(hm)),
       "/sab heals reports the marker and the tracking")
+hm.execute("SlashCmdList.SMOOTHANIMATEDBARS('heals Druid HoT On Me')")
+saved = "SmoothAnimatedBarsDB.healsProbe"
+check(hm.eval(f"#{saved}") == 2 and hm.eval(f"{saved}[2].note") == "Druid HoT On Me"
+      and any("HOT Renew" in m for m in hm.eval(f"{saved}[2].lines").values()),
+      "and keeps the report in the saved variables, with a note, to read after /reload")
 check(not any("Error in" in m for m in chat(hm)), "no errors (the player's health stayed secret)")
 hm.execute("__settings.heals:SetValue(false)")
 run(hm, 0.2)
@@ -4209,6 +4275,217 @@ run(oh, 10.5)
 check(oh.eval("__pm().others.themeKey") == "others", "a cast whose end was never seen is let go after a while")
 oh.execute("__heal_other('party1', 0, __PBAR.OtherHealPredictionBar); __unitTargets.party3 = nil")
 run(oh, 1)
+# Seen in game: a druid's heals on party and raid frames in the shared look. Rejuvenation is instant (no cast start)
+# and Regrowth heals on after its cast, so a heal over time is kept from its cast's success for its length.
+oh.execute("""__spells[774] = { 'Rejuvenation', 'Heals the target for 32 damage over 12 sec.' }
+    __unitTargets.party3 = 'party1'
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'party3', 'Cast-R1', 774)
+    __heal_other('party1', 120, __PBAR.OtherHealPredictionBar)""")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "nature", "a druid's instant Rejuvenation on this member: others' heals in Nature")
+run(oh, 8)
+check(oh.eval("__pm().others.themeKey") == "nature", "for as long as it heals, with nobody casting")
+oh.execute("__fire('UNIT_SPELLCAST_SUCCEEDED', 'party3', 'Cast-R2', 8936)")
+run(oh, 5)
+check(oh.eval("__pm().others.themeKey") == "nature", "Regrowth's heal over time after its cast: still Nature past the Rejuvenation")
+run(oh, 17)
+check(oh.eval("__pm().others.themeKey") == "others", "once both are over, heals still coming are the shared look again")
+oh.execute("__unitTargets.party3 = nil; __fire('UNIT_SPELLCAST_SUCCEEDED', 'party3', 'Cast-R3', 774)")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "nature", "one on a member we cannot tell (a mouseover cast): taken as anyone's")
+oh.execute("__unitTargets.party2 = 'party1'; __units.party2 = { isOtherPlayer = true, class = 'PRIEST', name = 'Pria', "
+           "guid = 'Player-1-00000003' }; __fire('UNIT_SPELLCAST_START', 'party2', 'Cast-P3', 2061)")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "holy", "a priest's heal known to be on this member comes before it")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party2', 'Cast-P3', 2061); __unitTargets.party2 = nil")
+casts = [m for m in oh.eval("__ns.HealMarker.Debug()").values() if m.startswith("Group cast:")]
+check(any("party3 heal over time 774: nature for 12 sec at party1" in m for m in casts),
+      "/sab heals lists the heals over time too")
+oh.execute("__heal_other('party1', 0, __PBAR.OtherHealPredictionBar)")
+run(oh, 13)
+# Seen in game: every other member's spell ID secret ("party3 cast a secret spell: unreadable"). A healer's cast at a
+# group member is taken as a heal; at anyone else, not. (A priest in the group too, so the group says nothing.)
+oh.execute("""__unitTargets.party3 = nil
+    __fire('UNIT_SPELLCAST_START', 'party3', 'Cast-X0', __secret(5176))
+    __heal_other('party1', 120, __PBAR.OtherHealPredictionBar)""")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "others", "a druid's secret spell at an enemy is no heal: the shared look")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party3', 'Cast-X0', __secret(5176)); __unitTargets.party3 = 'party1'; "
+           "__fire('UNIT_SPELLCAST_START', 'party3', 'Cast-X1', __secret(5185))")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "nature", "a druid's secret spell cast at this member: a heal, Nature")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party3', 'Cast-X1', __secret(5185)); __unitTargets.party3 = nil")
+run(oh, 1)
+check(oh.eval("__pm().others.themeKey") == "others", "(its cast over: the shared look again)")
+oh.execute("__unitTargets.party3 = 'party1'; __fire('UNIT_SPELLCAST_SUCCEEDED', 'party3', 'Cast-X2', __secret(774)); "
+           "__unitTargets.party3 = nil")
+run(oh, 6)
+check(oh.eval("__pm().others.themeKey") == "nature",
+      "a druid's secret instant on this member: taken as a heal over time, Nature for a while")
+run(oh, 7)
+check(oh.eval("__pm().others.themeKey") == "others", "and let go after the usual length")
+casts = [m for m in oh.eval("__ns.HealMarker.Debug()").values() if m.startswith("Group cast:")]
+check(any("party3 cast a secret spell: a secret spell on a group member, nature at party1" in m for m in casts)
+      and any("party3 heal over time a secret spell: nature for 12 sec at party1" in m for m in casts),
+      "/sab heals says what was taken of the secret spells")
+# Nobody known to heal: the school the group's healers share, by role where one has it, else by class.
+oh.execute("__units.party2.class = 'WARRIOR'")
+run(oh, 2.2)
+check(oh.eval("__pm().others.themeKey") == "nature", "the only healer in the group a druid: others' heals in Nature")
+oh.execute("__units.party2.class = 'PRIEST'")
+run(oh, 2.2)
+check(oh.eval("__pm().others.themeKey") == "others", "a priest and a druid: the shared look")
+oh.execute("__units.party2.role = 'HEALER'; __units.party3.role = 'DAMAGER'")
+run(oh, 2.2)
+check(oh.eval("__pm().others.themeKey") == "holy", "the priest the group's healer by role: Holy")
+oh.execute("__units.party2.role = nil; __units.party3.role = nil; __heal_other('party1', 0, __PBAR.OtherHealPredictionBar)")
+run(oh, 2.2)
+# Others' heals over time are not in the game's prediction (asked for: they did not show). First, what the game gives
+# of them, in /sab heals: the members' buffs (out of combat only) and heals landing on them (UNIT_COMBAT).
+probe = lambda: [m for m in oh.eval("__ns.HealMarker.Debug()").values() if m.startswith("Others' HoTs")]
+oh.execute("__units.party1.buffs = { { spellId = 774, sourceUnit = 'party3', expirationTime = GetTime() + 8 },"
+           " { spellId = 1126, sourceUnit = 'player', expirationTime = 0 } }")
+check(any(m == "Others' HoTs, buffs on party1: 2 buffs; others': 774 from party3, 8.0 s left, heals 32 over 12 s"
+          for m in probe()), "/sab heals reads another player's heal over time off a member's buffs, the player's own left out")
+oh.execute("__combat = true")
+check(any(m.startswith("Others' HoTs, buffs on party1: buffs not readable (") for m in probe()),
+      "in combat it says the buffs cannot be read, as the game throws")
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'WOUND', '', __secret(40), 1); "
+           "__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(30), 8)")
+run(oh, 3)
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', 'CRITICAL', __secret(45), __secret(8))")
+lines = probe()
+check(any(m.endswith("heal on party1: HEAL, school 8, amount secret") for m in lines)
+      and any(m.endswith("heal on party1: HEAL CRITICAL, school secret, amount secret, 3.0 s after the last") for m in lines)
+      and not any("WOUND" in m for m in lines),
+      "and lists the heals landing on members, with the time since the last, hits left out")
+oh.execute("__combat = false; __units.party1.buffs = nil; __fire('UNIT_AURA', 'party1')")
+run(oh, 5) # (those two heals a tick apart were a run of ticks: over)
+# Others' heals over time shown (asked for). Out of combat, read off the member's buffs: a druid's Regrowth, 616 over
+# 21 s (7 ticks), 12 s left (4 ticks): 352 still to come, in Nature, under others' heals.
+HOT = "__pm().hots"
+oh.execute("""__spells[9856] = { 'Regrowth', 'Heals a friendly target for 1003 to 1119 and another 616 over 21 sec.' }
+    __units.party1.buffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __fire('UNIT_AURA', 'party1')""")
+run(oh, 0.3)
+check(oh.eval(HOT + " ~= nil") and oh.eval(HOT + ".pool.shown") and oh.eval(HOT + ".themeKey") == "nature"
+      and abs(oh.eval(HOT + ".run.value") - 352) < 0.01,
+      "another player's heal over time read off a member's buffs: the amount still to come, in its healer's look")
+check(oh.eval("__pm().clip.shown") and oh.eval(HOT + ".liquid.layerMap.ARTWORK[1]") == "BORDER"
+      and oh.eval(HOT + ".liquid.layerMap.ARTWORK[2]") == -5, "drawn under others' heals")
+oh.execute("__combat = true")
+run(oh, 3)
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(88), 1)")
+run(oh, 0.3)
+check(abs(oh.eval(HOT + ".run.value") - 264) < 0.01 and oh.eval(HOT + ".pool.shown"),
+      "into combat, where buffs cannot be read, it counts down by its ticks (264 after one)")
+run(oh, 5)
+check(not oh.eval(HOT + ".pool.shown"),
+      "and is let go once its member takes no heal for a tick and more (dispelled, overwritten)")
+# In combat, with no buffs read: heals landing a tick apart are a heal over time ticking, the next tick shown.
+oh.execute("__units.party1.buffs = nil; __fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(80), 1)")
+run(oh, 3)
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(80), 1)")
+run(oh, 0.3)
+check(oh.eval(HOT + ".pool.shown") and oh.eval("issecretvalue(" + HOT + ".run.value)")
+      and oh.eval(HOT + ".themeKey") == "others",
+      "in combat, heals landing a tick apart: the next tick shown, its secret amount handed on (the group's healers "
+      "differ: the shared look)")
+run(oh, 4.5)
+check(not oh.eval(HOT + ".pool.shown"), "once the ticks stop, it goes")
+# A heal just after a healer's cast at the member ended is that cast's, not a tick.
+oh.execute("""__unitTargets.party3 = 'party1'
+    __fire('UNIT_SPELLCAST_START', 'party3', 'Cast-T1', __secret(5185))
+    __fire('UNIT_SPELLCAST_STOP', 'party3', 'Cast-T1', __secret(5185))
+    __fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(400), 1)
+    __unitTargets.party3 = nil""")
+run(oh, 3)
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(80), 1)")
+run(oh, 0.3)
+check(not oh.eval(HOT + ".pool.shown"), "a heal landing as a healer's cast at the member ends is not taken for a tick")
+run(oh, 4)
+for n in range(2):
+    oh.execute(f"""__unitTargets.party3 = 'party1'
+        __fire('UNIT_SPELLCAST_START', 'party3', 'Cast-U{n}', __secret(5185))
+        __fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(400), 1)
+        __fire('UNIT_SPELLCAST_STOP', 'party3', 'Cast-U{n}', __secret(5185))
+        __unitTargets.party3 = nil""")
+    run(oh, 3)
+check(oh.eval(RUNS.format("party1")) is None and not oh.eval(HOT + ".pool.shown"),
+      "nor one landing just before the cast's end comes (taken back): two such casts a tick apart are no heal over time")
+# From a review: UNIT_SPELLCAST_SUCCEEDED comes at a channel's start, so it ends no cast.
+run(oh, 4)
+oh.execute("""__unitTargets.party3 = 'party1'
+    __fire('UNIT_SPELLCAST_CHANNEL_START', 'party3', 'Cast-Q1', __secret(740))
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'party3', 'Cast-Q1', __secret(740))""")
+run(oh, 1.5)
+check(oh.eval("__ns.HealMarker.OthersSchool('party1')") == "nature",
+      "a druid's channelled heal keeps its look past the success that comes at its start")
+oh.execute("__fire('UNIT_SPELLCAST_CHANNEL_STOP', 'party3', 'Cast-Q1', __secret(740)); __unitTargets.party3 = nil")
+run(oh, 13)
+# A healer's secret spell on a member may be a shield or a buff: it gives a look, never a first tick.
+oh.execute("""__combat = true; __unitTargets.party2 = 'party1'
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'party2', 'Cast-S1', __secret(17))
+    __unitTargets.party2 = nil""")
+run(oh, 3.1)
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(300), 1)")
+run(oh, 0.3)
+check(oh.eval(RUNS.format("party1")) is None and not oh.eval(HOT + ".pool.shown"),
+      "a heal a tick after a priest's secret spell on the member (a shield?) is not taken for a heal over time's tick")
+oh.execute("__combat = false")
+run(oh, 4)
+# From a second review. A heal over time read out of combat stays known when the member's GUID turns secret in combat.
+oh.execute("""__units.party1.buffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __fire('UNIT_AURA', 'party1')
+    __combat = true
+    __guidRaw = UnitGUID
+    UnitGUID = function(u) if u == 'party1' then return __secret('Player-1-00000002') end return __guidRaw(u) end""")
+run(oh, 0.3)
+check(oh.eval(HOT + ".pool.shown") and abs(oh.eval(HOT + ".run.value") - 352) < 0.01,
+      "a heal over time read out of combat stays when the member's GUID turns secret in combat")
+oh.execute("UnitGUID = __guidRaw; __combat = false; __units.party1.buffs = nil; __fire('UNIT_AURA', 'party1')")
+run(oh, 1)
+# A secret buff leaves what was known as it was.
+oh.execute("""__units.party1.buffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __fire('UNIT_AURA', 'party1')""")
+run(oh, 0.5)
+oh.execute("__units.party1.buffs = { __secret() }; __fire('UNIT_AURA', 'party1')")
+run(oh, 0.5)
+check(oh.eval(HOT + ".pool.shown"), "a buff the game answers with a secret leaves the known heal over time as it was")
+oh.execute("__units.party1.buffs = nil; __fire('UNIT_AURA', 'party1')")
+run(oh, 1)
+# The player's own heal over time, its caster's comparison secret: not taken for another player's.
+oh.execute("""__units.party1.buffs = { { spellId = 9856, sourceUnit = 'raid4', expirationTime = GetTime() + 12 } }
+    __units.raid4 = { isMe = true, class = 'PRIEST' }
+    local isUnit = UnitIsUnit
+    __isUnitRaw = isUnit
+    UnitIsUnit = function(a, b) if a == 'raid4' then return __secret(true) end return isUnit(a, b) end
+    __fire('UNIT_AURA', 'party1')""")
+run(oh, 0.5)
+check(not oh.eval(HOT + ".pool.shown"),
+      "a heal over time of the player's own, UnitIsUnit secret: known for theirs by GUID, not shown as another's")
+oh.execute("UnitIsUnit = __isUnitRaw; __units.raid4 = nil; __units.party1.buffs = nil; __fire('UNIT_AURA', 'party1')")
+run(oh, 1)
+# A spell pressed during a heal's cast fails with its own cast GUID: the cast is not over until its own end.
+oh.execute("""__units.party2.class = 'PRIEST'; __unitTargets.party2 = 'party1'
+    __fire('UNIT_SPELLCAST_START', 'party2', 'Cast-V1', __secret(2061))
+    __fire('UNIT_SPELLCAST_FAILED', 'party2', 'Cast-V9', __secret(139))""")
+run(oh, 1.2)
+check(oh.eval("__ns.HealMarker.OthersSchool('party1')") == "holy",
+      "another spell failing during a healer's cast (its own cast GUID) does not end that cast")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party2', 'Cast-V1', __secret(2061)); __unitTargets.party2 = nil")
+run(oh, 13)
+# Heal Marker turned on: the group's heals over time are read at once, not only as their buffs change.
+oh.execute("""__units.party1.buffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __settings.heals:SetValue(false)""")
+run(oh, 0.3)
+oh.execute("__settings.heals:SetValue(true)")
+run(oh, 0.5)
+check(oh.eval(HOT + ".pool.shown"), "Heal Marker turned on: a heal over time already on a member shows at once")
+oh.execute("__units.party1.buffs = nil; __fire('UNIT_AURA', 'party1')")
+run(oh, 1)
+oh.execute("__combat = false; __fire('PLAYER_REGEN_ENABLED')")
+run(oh, 5)
 # The player's own raid token: their heals are their own, whatever UnitIsUnit answers.
 oh.execute("""__units.raid4 = { isMe = true, class = 'PRIEST' }
     __spells[2050] = { 'Lesser Heal', 'Heals a friendly target for 47 to 58.' }
@@ -4258,6 +4535,19 @@ check(oh.eval("""(function()
     return d.seam == nil
 end)()"""), "on a raid-style frame: BACKGROUND 1..5 under your heal's front and over the button's background, cut by "
       "masks, no seam, the button's own bar taken over")
+# Others' heals over time on a raid-style frame and on the player frame: a druid's Regrowth read off the buffs.
+oh.execute("""__heal_other('party1', 0, CompactPartyFrameMember2.otherHealPrediction)
+    __units.party1.buffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __playerBuffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __fire('UNIT_AURA', 'party1'); __fire('UNIT_AURA', 'player')""")
+run(oh, 0.5)
+check(oh.eval("__rm().hots.pool.shown") and oh.eval("__rm().hots.themeKey") == "nature"
+      and oh.eval("__rm().hots.seam") is None and oh.eval("__m().hots.pool.shown")
+      and abs(oh.eval("__m().hots.run.value") - 352) < 0.01,
+      "others' heals over time on a raid-style frame (no seam) and on the player frame too")
+oh.execute("__units.party1.buffs = nil; __playerBuffs = {}; __fire('UNIT_AURA', 'party1'); __fire('UNIT_AURA', 'player')")
+run(oh, 1)
+check(not oh.eval("__rm().hots.pool.shown") and not oh.eval("__m().hots.pool.shown"), "and gone with the buff")
 check(not any("Error" in m for m in chat(oh)), "no errors")
 print("== heals in other languages")
 # Forever's own text for its heals, bandages, food and drink in every language (Wowhead's tooltip API, dataEnv=16), each

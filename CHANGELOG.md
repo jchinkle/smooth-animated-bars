@@ -20,6 +20,15 @@ Sections are `### New` and `### Fixed`; skip one that would be empty.
   out, drops gather under its front and fall away. Turn it, or the drips,
   off under Breath and Fatigue in the editor.
 
+## 1.16.3
+
+### Fixed
+- With a Bar Height set, Edit Mode's selection box now fits the taller
+  frames.
+- Other players' heals now show in their healer's colour (a druid's Nature,
+  a priest's Holy) instead of water.
+- Other players' heals over time now show on your, party and raid frames.
+
 ## 1.16.2
 
 ### Fixed
