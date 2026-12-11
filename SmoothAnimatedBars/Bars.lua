@@ -417,7 +417,17 @@ end
 -- Whether a spot is switched on.
 local function Wanted(spot)
     if spot.mirror then return Bars.mirror.Wanted() end
+    if spot.want then return spot.want() and true or false end -- a spot of another file's (Bars.AddSpot)
     return ns.Core.Get(spot.key) and true or false
+end
+
+-- A bar of another file's, built and run as these are (CastBar.lua's). Its own fields: want (whether it is wanted, in
+-- place of its key's setting; previews honour it too), choice (its colour), gameTheme (the theme its Game Colour is,
+-- fallen back on where Class Color or Faction has no colour for its unit), exact (fed every frame, unsmoothed: a bar
+-- the game moves on purpose, such as a cast filling) and cast (drawn among the bar's own textures, under its border
+-- and spark).
+function Bars.AddSpot(spot)
+    SPOTS[#SPOTS + 1] = spot
 end
 
 -- The mask that shapes a bar: on the bar (target health, both mana bars), on the container around it (player
@@ -451,7 +461,12 @@ local External = { LOOK_EVERY = 0.1, KINDS = { health = true, power = true }, un
                    -- The most party and raid members' bars other addons can hand over (a party's health and power is 8):
                    -- each is a liquid of its own, and a raid frame's forty members would cost more than the game's
                    -- whole frame. The highest level above the bar an addon can ask for.
-                   MAX_GROUP = 10, MAX_LEVEL = 20 }
+                   MAX_GROUP = 10, MAX_LEVEL = 20,
+                   -- Nameplates of another addon's own (FlareUI's) handed over with their nameplate token: at most as
+                   -- many showing as our own plates take (MAX_PLATES enemies and MAX_FRIENDLY friends). plateBy: token
+                   -- -> { bar state -> true } for each bar handed over with it (the addon may keep a hidden plate on a
+                   -- token another of its plates shows), for the plate events.
+                   MAX_PLATES = 25, plateBy = {}, NONE = {} }
 
 -- The effect settings a bar's liquids read (b.opts, its markers' liquids too): the bar's own where it has any
 -- (Core.Effect), else the global ones. A bar takes the overrides of its on/off setting's key, the friendly nameplates'
@@ -468,7 +483,7 @@ function Bars.FillEffects(b)
     elseif Bars.mirror.TIMERS[b.kind] then
         key = b.kind -- a mirror bar's are the breath bar's or the fatigue bar's, as it shows
     else
-        key = b.spot.key
+        key = b.spot.effects or b.spot.key -- a spot can take another's (every cast bar the player's: CastBar.lua)
     end
     b.opts = b.opts or {}
     for _, effect in ipairs(ns.Core.EFFECTS) do b.opts[effect] = ns.Core.Effect(key, effect) and true or false end
@@ -543,7 +558,7 @@ local function PlateColor(b)
     end
     -- Where the bar's colour is kept from us, the colour the game gives a plate of that reaction, or the unit frames'.
     if not c then
-        if b.spot.plate then
+        if b.spot.plate or b.spot.nameplate then -- ours, or another addon's
             c = ns.Themes.ReactionColor(b.unit, true) or { 1, 0, 0 }
         else
             c = GameColor(b, true)
@@ -562,6 +577,13 @@ GameColor = function(b, unflat)
     if Bars.mirror.TIMERS[b.kind] then return Bars.mirror.Color(b.kind), Bars.mirror.TIMERS[b.kind] end
     -- A tagged mob on the target, focus or a target of target (a plate's grey is its own colour, below).
     if b.kind == "health" and not b.spot.flat and Bars.TapDenied(b) then return Bars.TAPPED, "TAPPED" end
+    -- A threat colour (Bars.threat), a plate's as deep as its own: the state names it, so a flip themes the bar again.
+    -- Never a secret tint over it (a battleground plate's).
+    local threat, state = Bars.threat.Color(b)
+    if threat then
+        b.plateSecret = nil
+        return threat, "THREAT:" .. state
+    end
     -- A raid frame's power takes its power type's colour, as the game's does (CompactUnitFrame_UpdatePowerColor).
     if (b.spot.raid or b.spot.raidLook) and b.kind == "health" and not unflat then return Bars.raid.Color(b), "HEALTH" end
     -- Another addon's bar with Your Colours on Their Bars (externalColors): Game Colour is the game's, as on its own
@@ -569,7 +591,9 @@ GameColor = function(b, unflat)
     -- So too on our own taller frames' bars (TallFrames.lua, Bars.tall), which stand for the game's: their own colour is
     -- the StatusBar's untinted white over the game's art, and Game Colour (the default) drew a white liquid, grey on the
     -- frame (reported by players after setting a Bar Height).
-    if b.spot.external and not unflat and (ns.Core.Get("externalColors") or Bars.tall[b.bar]) then
+    -- Not on another addon's nameplate: there the game's colour is the plate's own (its reaction), as on our plates.
+    if b.spot.external and not unflat and not b.spot.nameplate
+        and (ns.Core.Get("externalColors") or Bars.tall[b.bar]) then
         b.plateSecret = nil
         return GameColor(b, true)
     end
@@ -665,7 +689,10 @@ local function ThemeFor(b, choice)
             theme = theme:Resolve(b and b.unit, b and b.spot.preview, b and b.spot.class)
             if not theme then
                 if b then b.fromGame = true end
-                theme = Themes.FromColor(GameColor(b), Themes.Get(Themes.default), b and b.spot.plate)
+                -- A bar whose own look is a theme (a cast bar's cast type, spot.gameTheme) falls back on it, not on its
+                -- unit's power colour.
+                local own = b and b.spot.gameTheme and Themes.list[b.spot.gameTheme()]
+                theme = own or Themes.FromColor(GameColor(b), Themes.Get(Themes.default), b and b.spot.plate)
             end
         end
     end
@@ -735,12 +762,137 @@ function Bars.TapDenied(b)
     return okTap and not Secret(denied) and denied == true
 end
 
+-- Threat colours (asked for by a tank, to follow aggro): an enemy's health in one of three colours of the player's for
+-- how its threat stands, over whatever colour is picked, but never over a tagged mob's grey. An enemy plate's with
+-- plateThreat, the target's, focus's and targets of target's with targetThreat; other addons' bars keep their own, as
+-- for the grey. The state comes from UnitThreatSituation("player", mob), which Forever's docs say is generally not
+-- secret for the player against a nameplate or the target (SecretWhenUnitThreatStateRestricted); a secret answer
+-- shows the bar's usual colour. As on the game's frames, none while the player is alone, unless a pet is out to tank.
+--   safe:   a tank holds the mob (3); anyone else is clear of it (0)
+--   warn:   a tank is about to lose it (2); anyone else is about to pull it (1)
+--   danger: a tank lost it (0, 1, or fighting the group without the tank on its list); anyone else has it (2, 3)
+-- A colour change sets a new theme, which drops the particles in flight (Liquid:SetTheme) but keeps the waves.
+Bars.threat = { cache = {}, pass = 0 }
+Bars.THREAT_SETTING = { target = "targetThreat", focus = "targetThreat", tot = "targetThreat" }
+Bars.THREAT_COLORS = { safe = "threatSafeColor", warn = "threatWarnColor", danger = "threatDangerColor" }
+
+-- Whether the player takes a tank's view: threatRole, or on Auto the game's own answer (PlayerUtil.IsPlayerEffectivelyTank:
+-- UnitHasEffectivelyTankAura, else the tank role in a group; which auras count on Forever is not yet seen), asked again
+-- at most once a second and whenever a form or role changes (roleAt cleared). Auto that cannot tell is not a tank.
+function Bars.threat.Tank()
+    local role = ns.Core.Get("threatRole")
+    if role ~= "auto" then return role == "tank" end
+    local t, now = Bars.threat, GetTime()
+    if t.roleAt and now - t.roleAt < 1 then return t.tank end
+    t.roleAt = now
+    local util = rawget(_G, "PlayerUtil")
+    local ok, tank
+    if util and util.IsPlayerEffectivelyTank then
+        ok, tank = pcall(util.IsPlayerEffectivelyTank)
+    end
+    -- Without it, or if it failed (it compares answers Forever can keep secret, which errors from our code; a review
+    -- found the role then never asked), the role alone.
+    if not ok or Secret(tank) then
+        ok, tank = pcall(UnitGroupRolesAssigned, "player")
+        if ok and not Secret(tank) then tank = tank == "TANK" end
+    end
+    t.tank = ok and not Secret(tank) and tank == true
+    return t.tank
+end
+
+-- Whether a readable answer is yes: false for no, nil, a secret or an error.
+function Bars.threat.Yes(fn, ...)
+    local ok, v = pcall(fn, ...)
+    return ok and not Secret(v) and v ~= nil and v ~= false
+end
+
+-- A mob the player is not fighting that is fighting the group: in combat, attackable, not a player or a pet (an enemy
+-- player in a battleground has no tank to lose), and on a member of the group.
+function Bars.threat.OnGroup(unit)
+    local Yes = Bars.threat.Yes
+    if Yes(UnitPlayerControlled, unit) then return false end
+    if not (Yes(UnitAffectingCombat, unit) and Yes(UnitCanAttack, "player", unit)) then return false end
+    local target = unit .. "target"
+    return Yes(UnitInParty, target) or Yes(UnitInRaid, target)
+end
+
+-- How a mob's threat stands with the player: "safe", "warn", "danger", or nil for none.
+function Bars.threat.State(unit)
+    local Yes = Bars.threat.Yes
+    if not (Yes(IsInGroup) or Yes(UnitExists, "pet")) then return nil end
+    local ok, status = pcall(UnitThreatSituation, "player", unit)
+    if not ok or Secret(status) then return nil end
+    local tank = Bars.threat.Tank()
+    if type(status) ~= "number" then
+        -- Not on its threat list: none, unless a tank's mob has gone for someone else of the group.
+        if tank and Bars.threat.OnGroup(unit) then return "danger" end
+        return nil
+    end
+    if tank then
+        if status >= 3 then return "safe" end
+        return status == 2 and "warn" or "danger"
+    end
+    if status <= 0 then return "safe" end
+    return status == 1 and "warn" or "danger"
+end
+
+-- A threat colour setting's colour, read once per value: { colour, as deep as a plate's own (PLATE_SHADE) }. Emptied
+-- whenever a colour setting changes (the picker drags through many).
+function Bars.threat.Colors(hex)
+    local cached = Bars.threat.cache[hex]
+    if cached then return cached end
+    local c = Bars.raid.Hex(hex) or { 1, 0, 0 }
+    cached = { c, { c[1] * PLATE_SHADE, c[2] * PLATE_SHADE, c[3] * PLATE_SHADE } }
+    Bars.threat.cache[hex] = cached
+    return cached
+end
+
+-- A bar's threat colour and state, or nil while it has none (or its setting is off). While the editor's Combat tab is
+-- open (threat.demo), its example plates and target show the state their spot names (spot.threat), so each colour can
+-- be seen there; otherwise they show the colour picked, as a tile tried on them must. A preview's unit is never asked.
+-- Worked out once per colour pass (ApplyColor counts them in threat.pass): ChoiceFor, GameColor and ThemeFor each ask
+-- (a review found three rounds of the threat API a pass on every plate).
+function Bars.threat.Color(b)
+    local t = Bars.threat
+    if b.threatPass == t.pass then return b.threatColor, b.threatState end
+    local c, state = t.Work(b)
+    b.threatPass, b.threatColor, b.threatState = t.pass, c, state
+    return c, state
+end
+
+function Bars.threat.Work(b)
+    if b.kind ~= "health" then return nil end
+    local spot = b.spot
+    local key
+    if spot.plate then
+        if (spot.preview and spot.frame == "plate") or b.side == "enemy" then key = "plateThreat" end
+    elseif not spot.external or Bars.tall[b.bar] then
+        key = Bars.THREAT_SETTING[spot.frame or (b.unit == "target" and "target")]
+    end
+    if not key or not ns.Core.Get(key) then return nil end
+    local state
+    if spot.preview then
+        if not Bars.threat.demo then return nil end
+        state = spot.threat
+    else
+        if Bars.TapDenied(b) then return nil end
+        state = Bars.threat.State(b.unit)
+    end
+    if not state then return nil end
+    local colors = Bars.threat.Colors(ns.Core.Get(Bars.THREAT_COLORS[state]))
+    return spot.plate and colors[2] or colors[1], state
+end
+
 -- A bar's colour choice: its frame's, which can be to follow the player's (target, pet) or the target's (focus,
 -- targets of target). A preview's bars are the player's or the target's.
 local function ChoiceFor(b)
     -- A tagged mob's health is grey whatever is picked (GameColor): a plate's is read every PLATE_COLOR_EVERY, the unit
     -- frames' on UNIT_FACTION, as the game's target frame does.
     if Bars.TapDenied(b) then return "game" end
+    -- So is a mob's in a threat colour (Bars.threat), worked out again on the threat events and a plate's every
+    -- PLATE_COLOR_EVERY.
+    if Bars.threat.Color(b) then return "game" end
+    if b.spot.choice then return b.spot.choice() end
     -- Another addon's bar keeps the colour that addon gives it, unless it asked for one of ours (AddBar's theme) or the
     -- player wants ours on every such bar (externalColors): then the colour picked for the frame it stands for, where
     -- Game Colour is the game's (GameColor).
@@ -755,6 +907,7 @@ local function ChoiceFor(b)
 end
 
 local function ApplyColor(b, force)
+    Bars.threat.pass = Bars.threat.pass + 1 -- a new colour pass: its threat state asked once (Bars.threat.Color)
     local choice = ChoiceFor(b)
     local own, token = GameColor(b)
     -- Power colours change with the power type only when the bar takes the game's colour, and Class Color with the
@@ -769,6 +922,8 @@ local function ApplyColor(b, force)
         local c = ns.Themes.UnitColor(b.unit, b.spot.preview, b.spot.class)
         key = c and string.format("class:%.3f,%.3f,%.3f", c[1], c[2], c[3]) or ("class:none:" .. token)
     end
+    -- Its own look's theme in the key too, so a fallback onto it (ThemeFor) follows a cast bar's cast type.
+    if b.spot.gameTheme then key = key .. "|" .. b.spot.gameTheme() end
     if key ~= b.colorKey or force then
         b.colorKey = key
         b.liquid:SetTheme(ThemeFor(b, choice))
@@ -902,6 +1057,9 @@ local function SetLive(b, live)
     if b.shadeFrame then b.shadeFrame:SetShown(live) end
     HideGameFill(b.bar, (live and not b.away) and 0 or 1, b.spot.external)
     if live then
+        -- A colour that follows the bar's state (a cast bar's cast type, spot.choice) may have moved while it was off,
+        -- when Recolor leaves a bar alone (a review found a cast bar turned on again keeping an old cast's look).
+        if b.spot.choice then ApplyColor(b) end
         Feed(b, false)
         b.liquid:Snap(b.width) -- the liquid is always full on its frame
         -- Drawn on its first update: new, it counts as quiet, and waiting for the idle rate left the bar empty (the
@@ -1536,7 +1694,9 @@ local function NewBar(spot, bar)
                    or Bars.unmasked[bar]) and 0 or SPILL
     clip:SetPoint("TOPLEFT", bar, "TOPLEFT", 0, spill)
     clip:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", spill, -spill)
-    clip:SetClipsChildren(not spot.raid) -- a raid bar's liquid is cut by a mask (Bars.raid.MASK)
+    -- A raid bar's liquid is cut by a mask (Bars.raid.MASK), and a cast bar's: a clipping frame is drawn outside the
+    -- layer sorting, and both must sort among their bar's own textures.
+    clip:SetClipsChildren(not (spot.raid or spot.cast))
     clip:Hide()
     b.clip = clip
 
@@ -1552,7 +1712,10 @@ local function NewBar(spot, bar)
     b.spill = spill
     b.opts = Bars.FillEffects(b)
     Bars.stateOf[bar] = b
-    b.liquid = ns.Liquid.New(mover, math.max(w, 1) + ROOM, math.max(h, 1), ns.Themes.Get(ns.Themes.default), b.opts)
+    -- spot.rows: its front's slices, for a bar whose height the player changes (a cast bar's, CastBar.Tall), so the
+    -- front stays smooth at every height; else as many as its height now asks (Liquid.RowsFor).
+    b.liquid = ns.Liquid.New(mover, math.max(w, 1) + ROOM, math.max(h, 1), ns.Themes.Get(ns.Themes.default), b.opts,
+        spot.rows)
     -- The bar's mask cuts the liquid to the bar. Motes are left free to fly off the front. A nameplate's bar has no
     -- mask, and its bronze rim has cut corners that a square liquid would cover, so the liquid there takes a mask of
     -- the addon's own in the shape of the game's fill (PlateMask.tga, make_media.py). So do the Personal Resource
@@ -1609,6 +1772,22 @@ local function NewBar(spot, bar)
         tint:AddMaskTexture(b.mask)
         tint:Hide()
         b.plateTint = tint
+    elseif spot.cast then
+        -- A cast bar's border, spark, flash and text are textures of the bar itself, at its frame level: the liquid
+        -- goes in the layer under them (Bars.raid.LAYERS: into BORDER, over the bar's background), cut to the bar by a
+        -- square mask, its motes free to fly off.
+        b.liquid:SetLayerMap(Bars.raid.LAYERS)
+        b.mask = clip:CreateMaskTexture()
+        b.mask:SetTexture(Bars.raid.MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        b.mask:SetAllPoints(bar)
+        -- Its motes and particles cut as a clip frame would cut them (seen in game without: sparks far left of the bar,
+        -- where its liquid's frame reaches while the bar is part full): none left of the bar, room to fly above,
+        -- below and past its end.
+        b.moteMask = clip:CreateMaskTexture()
+        b.moteMask:SetTexture(Bars.raid.MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        b.moteMask:SetPoint("TOPLEFT", bar, "TOPLEFT", 0, SPILL)
+        b.moteMask:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", SPILL, -SPILL)
+        for _, m in ipairs(b.liquid.motes) do m.tex:AddMaskTexture(b.moteMask) end
     elseif not Bars.unmasked[bar] then
         b.mask = BarMask(bar, spot.kind)
     end
@@ -2151,10 +2330,15 @@ local function UpdateBar(b, dt)
     end
     if lap then lap = Bars.TimeStep("bars > size and game fill", lap) end
 
-    b.feed = b.feed + dt
-    if b.feed >= FEED_EVERY then
-        b.feed = 0
-        Feed(b, true)
+    if spot.exact then
+        Feed(b, false) -- every frame, where the game puts it (a cast filling): eased, it trailed the game's spark
+        if spot.update then spot.update(b) end -- its own look at the bar each frame (a cast bar's, CastBar.lua)
+    else
+        b.feed = b.feed + dt
+        if b.feed >= FEED_EVERY then
+            b.feed = 0
+            Feed(b, true)
+        end
     end
     if lap then lap = Bars.TimeStep("bars > feed values", lap) end
 
@@ -2198,6 +2382,7 @@ local function UpdateBar(b, dt)
     end
     if lap then lap = Bars.TimeStep("bars > looks and texts", lap) end
     if spot.party or spot.slow then idleFps = PARTY_FPS end
+    if spot.nameplate then idleFps = PLATE_IDLE_FPS end -- another addon's nameplate, idling as ours
     -- An example in the editor that is not being edited (Preview.SetActive) idles slower still.
     if spot.calm then idleFps = 10 end
     if spot.raid then idleFps = Bars.raid.Rate() end
@@ -2287,10 +2472,12 @@ end
 -- the bar's own level the bar's background, a texture on the bar itself, drew over the liquid (seen in game on Frames
 -- Forever's bars, dark at 80%: the liquid showed dim), as the plates' did. The addon's text and heal prediction on
 -- frames higher up stay over it. A target health bar with the DoT marker on it has the marker at that level and its
--- liquid one more up, over the marker (Over.Raise says why).
+-- liquid one more up, over the marker (Over.Raise says why). So does a nameplate's.
 function External.Raise(b)
     local up = b.spot.external.level or 1
-    if Over.bars[b.bar] and b.spot.unit == "target" and b.spot.kind == "health" then up = up + Over.RAISE end
+    if Over.bars[b.bar] and (b.spot.unit == "target" or b.spot.nameplate) and b.spot.kind == "health" then
+        up = up + Over.RAISE
+    end
     if up <= 0 then
         b.raisedOn = nil
         AtParentLevel(b.clip, b.bar)
@@ -2321,7 +2508,12 @@ function External.FrameOf(unit)
     if unit == "focus" then return "focus" end
     if unit == "targettarget" or unit == "focustarget" then return "tot" end
     if unit:match("^party") or unit:match("^raid") then return "party" end
-    if unit:match("^nameplate") then return "plate" end
+    if unit:match("^nameplate") then
+        -- A friend's plate takes the friendly plates' colour; an enemy's, or one the client will not say about, the
+        -- enemy plates'.
+        local ok, can = pcall(UnitCanAttack, "player", unit)
+        return (ok and not Secret(can) and can == false) and "friend" or "plate"
+    end
     return "target"
 end
 
@@ -2702,7 +2894,45 @@ local function OnPlateEvent(event, unit)
     end
 end
 
+-- Threat changed (Bars.threat; the events are registered only while a threat setting is on, Bars.WatchThreat): a
+-- mob's own token (UNIT_THREAT_LIST_UPDATE, and the game's frames take UNIT_THREAT_SITUATION_UPDATE for one too) colours
+-- its plate on its next update and its target or focus bar now; the player's own situation, a fight's end, or a form
+-- or role changing (the tank's view) colours them all. A target of target has no events of its own, so it goes with
+-- every one.
+Bars.THREAT_EVENTS = { "UNIT_THREAT_LIST_UPDATE", "UNIT_THREAT_SITUATION_UPDATE", "PLAYER_REGEN_ENABLED",
+                       "UPDATE_SHAPESHIFT_FORM", "PLAYER_ROLES_ASSIGNED" }
+-- Written out: a loop here would add its locals to this file's main chunk, which is at Lua's limit.
+-- The units with bars of ours that take threat colours (besides plates).
+Bars.THREAT_UNITS = { target = true, focus = true, targettarget = true, focustarget = true }
+Bars.THREAT_EVENT = { UNIT_THREAT_LIST_UPDATE = true, UNIT_THREAT_SITUATION_UPDATE = true, PLAYER_REGEN_ENABLED = true,
+                      UPDATE_SHAPESHIFT_FORM = true, PLAYER_ROLES_ASSIGNED = true }
+function Bars.threat.OnEvent(event, unit)
+    if event == "UPDATE_SHAPESHIFT_FORM" or event == "PLAYER_ROLES_ASSIGNED" then Bars.threat.roleAt = nil end
+    local plate = type(unit) == "string" and unit:match("^nameplate%d+$")
+    if plate then
+        local pb = plateOf[unit]
+        if pb and pb.live then pb.colorIn = 0 end
+    end
+    local all = type(unit) ~= "string" or unit == "player"
+    -- Another unit (a party member's situation, a mob with no frame of ours): nothing here; its plate, if any, is above.
+    -- These come in floods in a big pull, so the bars are only walked for a unit that has one (a review found every
+    -- event walking them all).
+    if not all and not Bars.THREAT_UNITS[unit] then return end
+    local owner = unit == "target" or unit == "focus"
+    for _, b in pairs(bars) do
+        if b.live and b.kind == "health"
+            and (all or b.unit == unit or (owner and (b.unit == "targettarget" or b.unit == "focustarget")))
+            and Bars.THREAT_SETTING[b.spot.frame or (b.unit == "target" and "target")] then
+            ApplyColor(b)
+        end
+    end
+    if all then
+        for _, pb in pairs(plates) do pb.colorIn = 0 end
+    end
+end
+
 local function OnEvent(_, event, unit, ...)
+    if Bars.THREAT_EVENT[event] then return Bars.threat.OnEvent(event, unit) end
     if type(unit) == "string" and unit:match("^party") then partyEvents[event] = (partyEvents[event] or 0) + 1 end
     if event == "UNIT_SPELLCAST_SUCCEEDED" then
         if unit ~= "player" then return end
@@ -2720,6 +2950,24 @@ local function OnEvent(_, event, unit, ...)
     if type(unit) == "string" and unit:match("^nameplate%d+$") then
         local pb = plateOf[unit]
         if pb and pb.live and STIR_EVENTS[event] == "health" then Stir(pb) end
+        -- Another addon's plate on this token: a new mob there (the game reuses tokens, and the addon may keep its
+        -- plate, and so its AddBar, the same) starts afresh in its colour, as a new unit does, the colour of its side
+        -- (a friend's or an enemy's plates', External.FrameOf) looked at again; a health change stirs a plate in sight.
+        for eb in pairs(External.plateBy[unit] or External.NONE) do
+            if eb.live then
+                if event == "NAME_PLATE_UNIT_ADDED" or event == "UNIT_FACTION" then
+                    eb.spot.frame = External.FrameOf(unit)
+                    eb.colorIn = 0
+                    if event == "NAME_PLATE_UNIT_ADDED" then
+                        Feed(eb, false)
+                        eb.liquid:Snap(eb.width)
+                        eb.drawNow = true
+                    end
+                elseif STIR_EVENTS[event] == "health" and Seen(eb) then
+                    Stir(eb)
+                end
+            end
+        end
         OnPlateEvent(event, unit)
         -- The same unit can be the target or focus as well, which the frames' own events cover. A target of target
         -- has no events of its own: a mob tagged by another player (Bars.TapDenied) says so here, on its plate, so
@@ -2927,7 +3175,9 @@ end
 -- Show the liquid on the bars that are switched on, building each the first time it is wanted.
 -- Returns how many of the game's bars are showing it and how many were wanted but not found.
 function Bars.Apply()
-    local live, missing = 0, 0
+    -- live: the unit bars showing the liquid, which need the unit events; quiet: those that need none (a cast bar,
+    -- told by its own file's events), which only keep the updates running.
+    local live, missing, quiet = 0, 0, 0
     local waiting = AddPartySpots()
     Bars.raid.AddSpots()
     -- Raid-style frames come and go with the group: looked for while the setting is on.
@@ -2955,7 +3205,9 @@ function Bars.Apply()
         end
         if b then
             SetLive(b, want and not b.err)
-            if b.live then live = live + 1 end
+            if b.live then
+                if spot.cast then quiet = quiet + 1 else live = live + 1 end
+            end
         end
     end
     -- Other addons' bars (AddBar), on with their own setting; an adapter's (Adaptors/) with the frame's.
@@ -2966,10 +3218,10 @@ function Bars.Apply()
     end
     partyWaiting = waiting
     -- Previews follow the same settings, so the wizard shows each choice on them.
-    local any = live
+    local any = live + quiet
     for _, b in ipairs(previews) do
         -- The example breath bar is on with the setting of what it shows, breath or fatigue.
-        SetLive(b, ns.Core.Get(b.spot.breath and b.kind or b.spot.key) and not b.err and true or false)
+        SetLive(b, (b.spot.always or (b.spot.breath and ns.Core.Get(b.kind)) or (not b.spot.breath and Wanted(b.spot))) and not b.err and true or false)
         if b.live then any = any + 1 end
     end
     local platesOn = PlatesWanted()
@@ -2989,19 +3241,31 @@ function Bars.Apply()
                 driver:UnregisterEvent(event)
             end
         end
+        local plateEvents = platesOn or External.HasPlates()
         for _, event in ipairs(PLATE_EVENTS) do
-            if platesOn then driver:RegisterEvent(event) else driver:UnregisterEvent(event) end
+            if plateEvents then driver:RegisterEvent(event) else driver:UnregisterEvent(event) end
         end
+        Bars.WatchThreat()
         ApplyPlates()
     end
     return live, missing
+end
+
+-- The threat events (Bars.threat.OnEvent), only while a threat setting is on.
+function Bars.WatchThreat()
+    if not driver then return end
+    local on = ns.Core.Get("plateThreat") or ns.Core.Get("targetThreat")
+    for _, event in ipairs(Bars.THREAT_EVENTS) do
+        if on then driver:RegisterEvent(event) else driver:UnregisterEvent(event) end
+    end
 end
 
 -- The liquid on a bar of a preview frame. spec: { key = its on/off setting, unit, kind, token = power
 -- type for a power bar, frame = whose colour setting it follows, class = the class it stands for }. Returns its
 -- state, for Bars.Stir.
 -- spec.plate makes it a nameplate's (the setup's nameplate step): the plate mask, a level above the bar as in game,
--- and spec.frame ("plate" or "friend") names whose colour setting it follows.
+-- and spec.frame ("plate" or "friend") names whose colour setting it follows. spec.always keeps it live whatever the
+-- settings, and spec.choice() names its colour (the editor's sample of a theme being made).
 function Bars.Preview(bar, spec)
     spec.preview = true
     if spec.plate then spec.flat = true end
@@ -3012,7 +3276,7 @@ function Bars.Preview(bar, spec)
     -- The editor's example breath bar: bubbles off its front as on the real one, its value going down saying when.
     if spec.breath then Bars.mirror.NewBubbles(b) end
     -- Only the first needs the driver started; the editor builds some forty, in combat too.
-    SetLive(b, ns.Core.Get(b.spot.breath and b.kind or b.spot.key) and not b.err and true or false)
+    SetLive(b, (b.spot.always or (b.spot.breath and ns.Core.Get(b.kind)) or (not b.spot.breath and Wanted(b.spot))) and not b.err and true or false)
     if b.live and not (driver and driver:IsShown()) then Bars.Apply() end
     return b
 end
@@ -3062,6 +3326,21 @@ function Bars.Plates()
     local out = {}
     for token, b in pairs(plateOf) do
         if b.live and not b.err and b.side == "enemy" then out[token] = b.bar end
+    end
+    return out
+end
+
+-- Other addons' nameplates showing the liquid on an enemy (handed over with their nameplate token): bar -> token (for
+-- the DoT marker on them, Marker.lua). By bar, as an addon may keep a hidden plate on a token another of its plates has
+-- taken since.
+function Bars.ExternalPlates()
+    local out = {}
+    for bar, spot in pairs(externals) do
+        local b = bars[spot]
+        if spot.nameplate and not spot.removed and spot.kind == "health" and b.live and not b.err
+            and IsEnemy(spot.unit) then
+            out[bar] = spot.unit
+        end
     end
     return out
 end
@@ -3240,9 +3519,16 @@ function Bars.AuraBound(bar)
     return not ok or bound
 end
 
+-- Whether a unit is one AddBar takes no bar of that kind for: on a nameplate, health only, and only a plate's own token
+-- ("nameplate3"), as the client names them.
+function External.BadPlate(unit, kind)
+    if not unit:match("^nameplate") then return false end
+    return not (unit:match("^nameplate%d+$") and kind == "health")
+end
+
 -- Whether AddBar declines a bar whatever its options (before the settings have loaded too).
-function Bars.Declined(bar, unit)
-    if type(unit) == "string" and unit:lower():match("^nameplate") then return true end
+function Bars.Declined(bar, unit, kind)
+    if type(unit) == "string" and External.BadPlate(unit:lower(), kind) then return true end
     return OwnBar(bar) or Vertical(bar) or Bars.AuraBound(bar)
 end
 
@@ -3253,6 +3539,39 @@ function External.CountGroup()
         if not spot.removed and spot.slow then n = n + 1 end
     end
     return n
+end
+
+-- How many nameplates other addons have handed over, not removed, that show (but bar): an addon may keep the plates it
+-- let go, hidden, for the next mob (FlareUI does), and those cost next to nothing. A secret answer counts as shown.
+function External.CountPlates(but)
+    local n = 0
+    for bar, spot in pairs(externals) do
+        if bar ~= but and spot.nameplate and not spot.removed and Sight(bar) ~= "hidden" then n = n + 1 end
+    end
+    return n
+end
+
+-- Whether any nameplate handed over is still added: the plate events are wanted for it (Bars.Apply).
+function External.HasPlates()
+    for _, spot in pairs(externals) do
+        if spot.nameplate and not spot.removed then return true end
+    end
+    return false
+end
+
+-- A token no longer stands for this bar (a new token, or removed).
+function External.LetToken(b, unit)
+    local set = unit and External.plateBy[unit]
+    if not set then return end
+    set[b] = nil
+    if not next(set) then External.plateBy[unit] = nil end
+end
+
+-- This bar stands for the token (with any others the addon keeps on it).
+function External.TakeToken(b, unit)
+    local set = External.plateBy[unit] or {}
+    External.plateBy[unit] = set
+    set[b] = true
 end
 
 -- The driver and the unit events, for a bar that goes live between Applies. Bars.Apply would also build the game's
@@ -3267,6 +3586,11 @@ function External.Wake()
     if not External.unitEvents then
         for _, event in ipairs(EVENTS) do driver:RegisterEvent(event) end
         External.unitEvents = true
+        Bars.WatchThreat()
+    end
+    -- Another addon's nameplate: told when its token goes to a new mob.
+    if External.HasPlates() then
+        for _, event in ipairs(PLATE_EVENTS) do driver:RegisterEvent(event) end
     end
 end
 
@@ -3276,12 +3600,16 @@ function External.Drop(spot)
     local b = bars[spot]
     SetLive(b, false)
     if b.fury then FuryOff(b) end
+    External.LetToken(b, spot.unit)
 end
 
 -- True when the bar is taken (it shows the liquid, or will once the player allows other addons' bars), false when it
--- is declined: vertical, one of this addon's own, a nameplate's, inside an aura button, or past the cap on group
--- members' bars. Calling it
+-- is declined: vertical, one of this addon's own, a nameplate's power or a unit that is no plate's token, inside an aura
+-- button, or past the cap on group members' bars or on nameplates. Calling it
 -- again with the same arguments does nothing, so an addon can call it whenever it updates its frame.
+-- A nameplate (asked for by FlareUI, which draws plates of its own) is handed over with its token ("nameplate3"), so
+-- it follows that mob as our own plates do, and an enemy's gets the plates' DoT marker (Marker.lua). The addon hands
+-- it over again with the new token whenever the plate goes to another unit.
 -- key is ours, never the public API's: an adapter for an addon that does not call AddBar (Adaptors/) hands its bars
 -- over with the on/off setting of the frame they stand for ("playerHealth"), which they then follow, with that bar's
 -- effects, instead of the Other Addons' Bars setting.
@@ -3295,7 +3623,7 @@ function Bars.AddBar(bar, unit, kind, options, key)
     local spot = externals[bar]
     local added = spot and not spot.removed
     -- The liquid only runs along a bar; a bar turned vertical since loses it.
-    if Vertical(bar) or unit:match("^nameplate") then
+    if Vertical(bar) or External.BadPlate(unit, kind) then
         if added then External.Drop(spot) end
         return false
     end
@@ -3303,7 +3631,13 @@ function Bars.AddBar(bar, unit, kind, options, key)
     if theme ~= nil and theme ~= "settings" and theme ~= "game" and not ns.Themes.list[theme] then theme = nil end
     local level, spill, name = options.level or 1, options.spill and true or false, options.name
     local slow = (unit:match("^party") or unit:match("^raid")) and true or nil
+    -- A nameplate idles as ours do (UpdateBar), and is not a group member's bar (slow: its pace, stirs and roster).
+    local plate = unit:match("^nameplate") and true or nil
     if slow and not (added and spot.slow) and External.CountGroup() >= External.MAX_GROUP then
+        if added then External.Drop(spot) end
+        return false
+    end
+    if plate and not (added and spot.nameplate) and External.CountPlates(bar) >= External.MAX_PLATES then
         if added then External.Drop(spot) end
         return false
     end
@@ -3311,6 +3645,14 @@ function Bars.AddBar(bar, unit, kind, options, key)
     local ext = spot and spot.external
     if added and spot.unit == unit and spot.kind == kind and ext.theme == theme and ext.level == level
         and ext.spill == spill and ext.name == name and spot.key == key and not bars[spot].err then
+        -- A plate kept on its token may show a mob of the other side now (the game reuses tokens): its colour too.
+        if plate then
+            local frame = External.FrameOf(unit)
+            if frame ~= spot.frame then
+                spot.frame = frame
+                bars[spot].colorIn = 0
+            end
+        end
         return true
     end
     -- Looked for only past that, as an addon may call this on every update. A bar that turns forbidden once added is
@@ -3344,7 +3686,9 @@ function Bars.AddBar(bar, unit, kind, options, key)
     local spillChanged = new or ext.spill ~= spill
     if not new and spot.kind ~= kind and b.fury then FuryOff(b) end
     ext.theme, ext.level, ext.spill, ext.name = theme, level, spill, name
-    spot.unit, spot.kind, spot.removed, spot.slow = unit, kind, nil, slow
+    if spot.unit ~= unit or not added then External.LetToken(b, spot.unit) end
+    if plate then External.TakeToken(b, unit) end
+    spot.unit, spot.kind, spot.removed, spot.slow, spot.nameplate = unit, kind, nil, slow, plate
     b.unit, b.kind, b.err = unit, kind, nil
     spot.frame = External.FrameOf(unit)
     spot.label = (name or "addon") .. " " .. unit .. " " .. kind
@@ -3537,6 +3881,40 @@ end
 -- After a colour choice changes, or once the player is known (class and faction themes).
 function Bars.ApplyColors()
     Each(function(b) ApplyColor(b, true) end)
+end
+
+-- One bar's colour looked at again (its spot's choice changed: a cast bar's cast type).
+function Bars.Recolor(bar)
+    local b = Bars.stateOf[bar]
+    if b and b.live then ApplyColor(b) end
+end
+
+-- After a theme of the player's changed: the bars showing it (and the Themes tab's bar of it) take it again, the others
+-- keeping their particles (a review found every bar's dropped with each drag of the colour picker).
+function Bars.ApplyColorsFor(key)
+    Each(function(b)
+        Bars.threat.pass = Bars.threat.pass + 1 -- ChoiceFor asks threat afresh (Bars.threat.Color)
+        if ChoiceFor(b) == key then ApplyColor(b, true) end
+    end)
+end
+
+-- After a threat colour changed: only the bars in a threat colour now.
+function Bars.ApplyThreatColors()
+    Each(function(b)
+        Bars.threat.pass = Bars.threat.pass + 1
+        if Bars.threat.Color(b) then ApplyColor(b, true) end
+    end)
+end
+
+-- One bar's state coloured again (the Themes tab's bar of the theme picked there).
+function Bars.ApplyStateColor(b)
+    if b then ApplyColor(b, true) end
+end
+
+-- After what only the editor's and the setup's examples show changed (the theme on the Themes tab's bar, the threat
+-- demo): those alone, so the real bars keep their particles (a review found every bar's dropped on such a click).
+function Bars.ApplyPreviewColors()
+    for _, b in ipairs(previews) do ApplyColor(b, true) end
 end
 
 -- The effect settings a bar's liquid reads, for its markers' liquids. A bar without a liquid yet (off when the marker

@@ -4,7 +4,7 @@ Player-facing notes for each release. Write for players: what they can now
 do or see, and what was broken and now works. Leave out internal changes.
 Sections are `### New` and `### Fixed`; skip one that would be empty.
 
-## 1.15.0
+## 1.18.0
 
 ### New
 - **Breath bar**: the bar the game shows while you hold your breath under
@@ -19,6 +19,69 @@ Sections are `### New` and `### Fixed`; skip one that would be empty.
   fills with the liquid too, in its own gold or any theme. As fatigue runs
   out, drops gather under its front and fall away. Turn it, or the drips,
   off under Breath and Fatigue in the editor.
+
+## 1.17.0
+
+### New
+- Cast bars: yours, your target's and your focus's, in the game's colours:
+  gold for casts, green for channels, blue for crafting and red when
+  interrupted.
+- Your cast bar can be made taller, under Cast Bar in the editor.
+- Four new themes made after the cast bar: Spellfire, Emerald, Crimson and
+  Artisan.
+- Smooth Animated Bars options in Edit Mode for every frame it covers.
+
+## 1.16.3
+
+### Fixed
+- With a Bar Height set, Edit Mode's selection box now fits the taller
+  frames.
+- Other players' heals now show in their healer's colour (a druid's Nature,
+  a priest's Holy) instead of water.
+- Other players' heals over time now show on your, party and raid frames.
+
+## 1.16.2
+
+### Fixed
+- With a Bar Height set, targeting a companion pet no longer shows an empty
+  level circle beside its portrait.
+
+## 1.16.1
+
+### Fixed
+- Fixed an issue with the nameplates' kill icon not moving.
+- What's New and the editor now say who made Smooth Animated Bars, with a
+  link to support it on Patreon: click it to copy the address.
+
+## 1.16.0
+
+### New
+- **Your DoTs on other addons' nameplates**: nameplate addons can now hand
+  their plates over the way unit frame addons hand over their bars, so your
+  DoTs show on every enemy's plate, not only your target's (with Enemy
+  Nameplates and Your DoTs on Nameplates on). It needs a version of the
+  nameplate addon that does this.
+
+## 1.15.0
+
+### New
+- **Themes of your own** (Themes tab): pick four colours and the theme
+  whose look it takes, name it, and use it on any bar. Your themes are kept
+  for every character, under Yours in each bar's colours, where + starts a
+  new one from the theme that bar shows.
+- **Marker colours** (Combat > Markers): your Holy and Nature heals, bandages,
+  food, drink and other players' heals, and your DoTs by school (bleeds,
+  poisons, Shadow, Fire, Frost, Arcane and Holy), can each take any theme,
+  your own too, keeping what they do: bandages still throw up pluses, poisons
+  skulls, and bleeds still beat. The shield can take a colour of yours.
+- **Threat colours** (Combat > Threat): enemy nameplates', and your target's,
+  focus's and target of target's, health in your own colours for Safe,
+  Warning and Danger, from a tank's view or a damage dealer's (Auto, Tank or
+  DPS & Healer). They show in a group or with a pet out. Off to start with.
+- **Move the kill icon** (Combat > Markers, DoT Marker): keep it on your
+  target's portrait or pin it to any corner, edge or the middle of the
+  target frame, and put the nameplates' one on any side of the plate, each
+  with an X and Y offset.
 
 ## 1.14.3
 

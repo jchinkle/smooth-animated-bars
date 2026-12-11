@@ -120,7 +120,8 @@ local function Jet(liquid, dt)
         local speed = (45 + 75 * push) * (0.85 + 0.3 * math.random())
         local angle = j.angle + (math.random() - 0.5) * 0.35
         liquid:EmitMote(edge - 1, h * (0.45 + 0.3 * math.random()), math.cos(angle) * speed, math.sin(angle) * speed,
-            0.35 + 0.3 * math.random(), (9 + 6 * math.random()) * (0.6 + 0.4 * push), BLOOD_HOT, BLOOD_DEEP, JET, true)
+            0.35 + 0.3 * math.random(), (9 + 6 * math.random()) * (0.6 + 0.4 * push),
+            liquid.theme.jetFrom or BLOOD_HOT, liquid.theme.jetTo or BLOOD_DEEP, JET, true)
     end
 end
 
@@ -332,9 +333,31 @@ end
 -- game's own deep red (Bars.lua, PLATE_SHADE) the bleed shows against it. Colour changes per DoT on plates go here.
 local PLATE_LOOKS = {}
 
+-- Each school's colour setting, by its theme key: "default" for its own look, or a theme the player picked.
+local DOT_SETTING = { blood = "dotPhysicalColor", holy = "dotHolyColor", fire = "dotFireColor", plague = "dotNatureColor",
+                      frost = "dotFrostColor", shadow = "dotShadowColor", arcane = "dotArcaneColor" }
+
 -- A DoT liquid's theme by key: the unit frames' version of the theme (Bars.Theme), with its look's changes, and on a
--- nameplate (plate) its plate look's.
-local function DotTheme(key, plate)
+-- nameplate (plate) its plate look's. With a theme picked for its school, that theme with the look's behaviour (a
+-- poison's skulls, a bleed's heartbeat and jets) in its colours (Themes.OnTheme); own: the look as it is, whatever is
+-- picked (the editor's Default tile).
+local function DotTheme(key, plate, own)
+    local setting = DOT_SETTING[key]
+    local choice = not own and setting and ns.Core.EffectChoice(setting)
+    if choice and choice ~= "default" and ns.Themes.list[choice] then
+        local theme = ns.Bars.Theme(choice)
+        local t = setmetatable(ns.Themes.OnTheme(LookFor(key), theme), { __index = theme })
+        t.jetFrom, t.jetTo = theme.splashFrom, theme.splashTo
+        if t.ambient then
+            local ambient = {}
+            for _, emitter in ipairs(t.ambient) do
+                if not (plate and emitter.spill) then ambient[#ambient + 1] = emitter end
+            end
+            t.ambient = ambient
+        end
+        if plate then t.jets = nil end
+        return t
+    end
     local base = ns.Bars.Theme(key)
     local look = LookFor(key)
     local plateLook = plate and PLATE_LOOKS[key]
@@ -402,6 +425,45 @@ end
 --------------------------------------------------------------------------------
 
 local RaiseExternal -- another addon's bar's marker to its liquid's level (below)
+
+-- Where a marker's kill icon sits (asked for). On the target frame (and its examples): on the portrait
+-- (dotKillIconAnchor "PORTRAIT", the default, centred there as before), or its point on the frame's same point; moved by
+-- dotKillIconX and dotKillIconY. On a nameplate: beside its bar, outside it at the side or corner picked
+-- (plateKillIconAnchor, left by default, PLATE_ICON_GAP clear of it; CENTER over the bar's middle), moved by
+-- plateKillIconX and plateKillIconY.
+local OUTSIDE = { LEFT = "RIGHT", RIGHT = "LEFT", TOP = "BOTTOM", BOTTOM = "TOP", TOPLEFT = "BOTTOMRIGHT",
+                  TOPRIGHT = "BOTTOMLEFT", BOTTOMLEFT = "TOPRIGHT", BOTTOMRIGHT = "TOPLEFT", CENTER = "CENTER" }
+
+-- Its point, the region and point it goes on, and the offsets.
+local function IconPoint(m)
+    local spec = m.spec
+    local Get = ns.Core.Get
+    if spec.plate then
+        local anchor = Get("plateKillIconAnchor")
+        if not OUTSIDE[anchor] then anchor = "LEFT" end
+        local x, y = tonumber(Get("plateKillIconX")) or 0, tonumber(Get("plateKillIconY")) or 0
+        -- Clear of the bar, away from it on each side named.
+        if anchor:find("LEFT") then x = x - PLATE_ICON_GAP elseif anchor:find("RIGHT") then x = x + PLATE_ICON_GAP end
+        if anchor:find("TOP") then y = y + PLATE_ICON_GAP elseif anchor:find("BOTTOM") then y = y - PLATE_ICON_GAP end
+        return OUTSIDE[anchor], spec.bar, anchor, x, y
+    end
+    local anchor = Get("dotKillIconAnchor")
+    local x, y = tonumber(Get("dotKillIconX")) or 0, tonumber(Get("dotKillIconY")) or 0
+    if anchor == "PORTRAIT" or not ns.Core.KILL_ANCHOR[anchor] then
+        return "CENTER", spec.portrait or spec.iconHost, "CENTER", x, y
+    end
+    return anchor, spec.iconHost, anchor, x, y
+end
+
+-- The icon, and an example's stand-in for it (Marker.Reveal), where they go.
+local function PlaceIcon(m)
+    for _, f in ipairs({ m.window, m.showcase or false }) do
+        if f then
+            f:ClearAllPoints()
+            f:SetPoint(IconPoint(m))
+        end
+    end
+end
 
 -- spec: { bar = the health bar, mask = its mask or nil, iconHost = the frame the kill icon belongs to,
 -- portrait = the region it sits on, source = function() returning max, health, total, list (max and health
@@ -474,11 +536,7 @@ local function New(spec)
     -- The kill icon.
     local host = spec.iconHost
     m.window = CreateFrame("Frame", nil, host)
-    if spec.plate then
-        m.window:SetPoint("RIGHT", bar, "LEFT", -PLATE_ICON_GAP, 0)
-    else
-        m.window:SetPoint("CENTER", spec.portrait or host, "CENTER")
-    end
+    PlaceIcon(m)
     m.window:SetClipsChildren(true)
     m.window:Hide()
     m.killBar = HiddenBar(m.window)
@@ -645,7 +703,8 @@ local function Refresh(m)
         ns.Bars.StirBar(m.bar)
     end
     m.value = total
-    m.window:SetShown(m.hasIcon and ns.Core.Get(m.iconKey) and true or false)
+    -- An example showing its stand-in (Marker.Reveal) leaves its own icon out meanwhile.
+    m.window:SetShown(m.hasIcon and ns.Core.Get(m.iconKey) and not m.showing and true or false)
     RaiseIcon(m)
     return true
 end
@@ -766,9 +825,18 @@ end
 --------------------------------------------------------------------------------
 -- The game hands each plate's health bar from mob to mob (Bars.lua), so a marker is built per bar, the first time
 -- the mob on it carries the player's DoTs, and follows whichever mob the bar shows. Dots.lua keeps DoTs per mob, so
--- a mob dotted and then left keeps its marker on its plate.
+-- a mob dotted and then left keeps its marker on its plate. Other addons' plates handed over with their token
+-- (Bars.ExternalPlates) are matched the same way.
 
 local plateMarkers = {} -- plate health bar -> marker
+local externalMarkers = {} -- other addon's target bar -> marker (below)
+
+-- Whether a DoT marker lies on another addon's bar: it may have a target's and a plate's (handed over as one, then
+-- the other), which share its liquid's raise (Bars.SetOver).
+local function OverOn(bar)
+    local t, p = externalMarkers[bar], plateMarkers[bar]
+    return (t and t.live) or (p and p.spec.external and p.live) or false
+end
 local RaisePlateMarker   -- below
 local platesLive = false
 local plateErr          -- an error in matching markers to plates turns them off until a reload
@@ -785,42 +853,74 @@ local function PlateThere(spec)
     return not (ok and not Secret(dead) and dead)
 end
 
+-- Another addon's nameplate (handed over with its token, SmoothAnimatedBars.AddBar; FlareUI's) gets the same marker,
+-- as its target bar does: at the liquid's level, the liquid a level above it (Bars.SetOver, External.Raise), its mask,
+-- and no kill icon (what the addon puts beside its plate is its own). Hidden while it fills from the right.
 local function NewPlateMarker(bar)
-    -- The plate's own liquid's mask (Bars.lua), so the DoT liquids keep to the bar's cut corners too.
-    local spec = { bar = bar, iconHost = bar, plate = true, mask = ns.Bars.PlateMask(bar) }
-    spec.visible = function() return PlateThere(spec) end
+    local external = ns.Bars.External(bar) ~= nil
+    local spec = { bar = bar, iconHost = bar, plate = true, external = external or nil }
+    if external then
+        spec.mask = select(4, ns.Bars.External(bar))
+        spec.up = function() return (select(3, ns.Bars.External(bar))) or 1 end
+    else
+        -- The plate's own liquid's mask (Bars.lua), so the DoT liquids keep to the bar's cut corners too.
+        spec.mask = ns.Bars.PlateMask(bar)
+    end
+    spec.visible = function()
+        if external then
+            local unit, _, _, _, mirror = ns.Bars.External(bar)
+            if unit ~= spec.token or mirror or not ns.Bars.IsLive(bar) then return false end
+        end
+        return PlateThere(spec)
+    end
     spec.source = function()
         local total, list = ns.Dots.Unit(spec.token)
-        local _, max = bar:GetMinMaxValues()
+        local max
+        if external then
+            max = UnitHealthMax(spec.token) -- the addon's bar may hold a percentage
+        else
+            max = select(2, bar:GetMinMaxValues())
+        end
         return max, UnitHealth(spec.token), total, list
     end
     local m = New(spec)
     plateMarkers[bar] = m
-    RaisePlateMarker(m)
+    if external then
+        m.hasIcon = false
+        RaiseExternal(m)
+    else
+        RaisePlateMarker(m)
+    end
     return m
 end
 
--- Matches the markers to the plates showing the liquid, every REFRESH_EVERY.
+-- Matches the markers to the plates showing the liquid, ours and other addons', every REFRESH_EVERY.
 local function SyncPlates(dt)
     plateSince = plateSince + dt
     if plateSince < REFRESH_EVERY then return end
     plateSince = 0
-    local live = platesLive and ns.Bars.Plates() or {}
-    local tokenOn = {}
-    for token, bar in pairs(live) do tokenOn[bar] = token end
+    local tokenOn = platesLive and ns.Bars.ExternalPlates() or {}
+    if platesLive then
+        for token, bar in pairs(ns.Bars.Plates()) do tokenOn[bar] = token end
+    end
     for bar, m in pairs(plateMarkers) do
         local token = tokenOn[bar]
         if token ~= m.spec.token then
             Hide(m) -- another mob on this bar now, or none
             m.spec.token, m.value = token, 0
         end
-        m.live = token ~= nil
+        local live = token ~= nil
+        local changed = live ~= m.live
+        m.live = live
+        -- Another addon's plate: its liquid a level above the marker while it has one.
+        if m.spec.external and changed then ns.Bars.SetOver(bar, OverOn(bar)) end
     end
-    for token, bar in pairs(live) do
+    for bar, token in pairs(tokenOn) do
         if not plateMarkers[bar] and ns.Dots.Unit(token) > 0 then
             local m = NewPlateMarker(bar)
             m.spec.token, m.live = token, true
             m.since = REFRESH_EVERY
+            if m.spec.external then ns.Bars.SetOver(bar, true) end
         end
     end
 end
@@ -830,8 +930,6 @@ end
 -- icon: where the addon puts its portrait is its own. At the level the addon asked for its liquid, which then goes a
 -- level above it (Bars.lua, External.Raise, Bars.SetOver), as on the target frame. Hidden while the bar shows another
 -- unit or fills from the right.
-local externalMarkers = {} -- other addon's bar -> marker
-
 RaiseExternal = function(m)
     local up = m.spec.up()
     local ok, level = pcall(m.bar.GetFrameLevel, m.bar)
@@ -890,7 +988,11 @@ local function OnUpdate(_, elapsed)
         local ok, err = pcall(SyncPlates, dt)
         if not ok then
             plateErr = tostring(err)
-            for _, m in pairs(plateMarkers) do m.live = false; pcall(Hide, m) end
+            for _, m in pairs(plateMarkers) do
+                m.live = false
+                pcall(Hide, m)
+                if m.spec.external then pcall(ns.Bars.SetOver, m.bar, OverOn(m.bar)) end
+            end
             ns.Core.Print("Error in the DoT marker on nameplates, which is off until a reload: " .. plateErr)
         end
     end
@@ -983,16 +1085,116 @@ function Marker.Apply()
         if not on then Hide(m) end
         any = any or on
     end
+    -- A stand-in showing goes with its marker or icon (ShowcaseAll, below).
+    for _, m in ipairs(previews) do
+        if m.showing then Marker.ShowcaseAll() break end
+    end
     -- The health liquid a level above each marker (Bars.SetOver), so its front always lies over the DoT liquids. A
-    -- nameplate's is raised over its marker already (RaisePlateMarker).
+    -- nameplate's is raised over its marker already (RaisePlateMarker); another addon's is not.
     Each(function(m)
-        if not m.spec.plate then ns.Bars.SetOver(m.bar, m.live) end
+        if m.spec.external then
+            ns.Bars.SetOver(m.bar, OverOn(m.bar)) -- a target's and a plate's marker may share the bar
+        elseif not m.spec.plate then
+            ns.Bars.SetOver(m.bar, m.live)
+        end
     end)
     if any and not driver then
         driver = CreateFrame("Frame")
         driver:SetScript("OnUpdate", ns.Timed("DoT marker", OnUpdate))
     end
     if driver then driver:SetShown(any and true or false) end
+end
+
+-- After the kill icon's place changed: every marker's icon moves there.
+function Marker.PlaceIcons()
+    Each(PlaceIcon)
+end
+
+-- While a kill icon's place is being changed (asked for), the editor's examples show it whole, whatever the scene is
+-- doing (the icon otherwise comes only as their DoTs near a kill), for REVEAL_FOR seconds after the last change: a
+-- stand-in of the icon in its own frame, placed as the icon is, the example's own icon left out meanwhile (m.showing).
+-- kind: "target" (the target frame's) or "plate" (the nameplates').
+local REVEAL_FOR = 10
+local revealUntil = { target = 0, plate = 0 }
+
+local function Showcase(m)
+    if m.showcase ~= nil then return m.showcase end
+    m.showcase = false
+    local f = CreateFrame("Frame", nil, m.spec.iconHost)
+    local t = f:CreateTexture(nil, "OVERLAY")
+    if not Marker.KillIcon(t, m.spec.plate and PLATE_ICON_HEIGHT or nil) then return false end
+    t:SetPoint("CENTER")
+    f:SetSize(t:GetSize())
+    f:Hide()
+    m.showcase = f
+    PlaceIcon(m)
+    return f
+end
+
+-- Each example's stand-in shown or not: while its reveal lasts and its marker and icon are on (m.live: the marker's own
+-- setting, Marker.Apply), so it goes at once with either (a review found it stayed up to 10 s after).
+local function ShowcaseAll()
+    local now = GetTime()
+    for _, m in ipairs(previews) do
+        local kind = m.spec.plate and "plate" or "target"
+        local on = not m.spec.external and m.hasIcon and m.live and now < revealUntil[kind] and ns.Core.Get(m.iconKey)
+            and true or false
+        local f = on and Showcase(m) or m.showcase
+        m.showing = on and f and true or false
+        if f then
+            f:SetShown(m.showing)
+            if m.showing then
+                f:SetFrameLevel(m.window:GetFrameLevel() + 1)
+                m.window:Hide()
+            end
+        end
+    end
+end
+
+Marker.ShowcaseAll = ShowcaseAll
+
+-- One timer at a time (a slider drag reveals dozens of times a second): when it runs out early, as a later change pushed
+-- the end on, it waits again for what is left.
+local revealTimer = false
+local function RevealCheck()
+    revealTimer = false
+    ShowcaseAll()
+    local left = math.max(revealUntil.target, revealUntil.plate) - GetTime()
+    if left > 0 then
+        revealTimer = true
+        C_Timer.After(left + 0.05, RevealCheck)
+    end
+end
+
+function Marker.Reveal(kind)
+    revealUntil[kind] = GetTime() + REVEAL_FOR
+    Marker.PlaceIcons()
+    ShowcaseAll()
+    if not revealTimer then
+        revealTimer = true
+        C_Timer.After(REVEAL_FOR + 0.05, RevealCheck)
+    end
+end
+
+-- After a DoT colour setting changed (or a theme of the player's): every DoT liquid takes its school's theme again.
+-- choice: only the liquids whose school shows that theme (a theme of the player's changed); setting: only those of that
+-- colour setting (it changed, or is tried). The others keep their particles. Neither: all.
+function Marker.Recolor(choice, setting)
+    Each(function(m)
+        for _, d in ipairs(m.liquids) do
+            local own = DOT_SETTING[d.themeKey or ""]
+            if d.themeKey and (not choice or ns.Core.EffectChoice(own or "") == choice)
+                and (not setting or own == setting) then
+                d.liquid:SetTheme(DotTheme(d.themeKey, m.spec.plate))
+            end
+        end
+    end)
+end
+
+-- A school's own theme by its key ("blood", "holy", "fire", "plague", "frost", "shadow", "arcane"), whatever is picked
+-- for it (the editor's Default tile).
+function Marker.DefaultTheme(key)
+    return DotTheme(key, false, true)
 end
 
 -- After an effect toggle: clear what was just switched off.

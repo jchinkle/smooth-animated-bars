@@ -1,6 +1,7 @@
 # Bar Height
 
-Taller player, target, focus, pet and party frames (TallFrames.lua). What the game's frames show and what is still missing: [TALLER_BARS_GOALS.md](../TALLER_BARS_GOALS.md).
+Taller player, target, focus, pet and party frames (TallFrames.lua). Your cast bar's height (`castBarHeight`) is done
+the same way in `CastBar.lua`: [cast-bar.md](cast-bar.md), Cast Bar Height. What the game's frames show and what is still missing: [TALLER_BARS_GOALS.md](../TALLER_BARS_GOALS.md).
 
 ## Bar Height (taller bars)
 
@@ -123,6 +124,23 @@ seen in game left round the game's smaller ring; ours are dots of the game's own
 
 Seen in game: in sync with the game's. The editor's target example has them for a rogue (`Preview.lua`, `AddCombo`,
 asked for; seen in game, working).
+
+Seen in game: an empty level circle on ours over a targeted companion pet, where the game shows none. Forever hides the
+target's `LevelBackgroundCircle` and level text on a companion or wild battle pet (Camelot `TargetFrame.lua`,
+`CheckBattlePet`); ours copied the text's shown state but always drew its circle, so the circle now follows the game's
+(`spec.circle`, `TallFrames.MirrorShown`, the player's too). Seen in game: fixed.
+
+Seen in game: Edit Mode's box (`gf.Selection`) outlining the game's smaller frame inside our taller one. The box is
+anchored to the game's frame once (`EditModeUnitFrameSystemMixin:AnchorSelectionFrame`, guarded by `lastSystemIndex`:
+TOPLEFT 20, -16 and BOTTOMRIGHT -20, 18 on the player, target and focus; 4, -3 and -4, 6 on the pet), and Edit Mode
+reads `GetPoint(1)` and `GetPoint(2)`'s offsets from the game's frame to snap (`GetLeftOffset`...) and the box's sides
+to clamp (`UpdateClampOffsets`, run by the game as Edit Mode opens). So, asked for, while a frame is taller the box stays
+anchored to the game's frame, by those two points in that order, its offsets widened to ours: the game's insets on our
+panel (D taller), and the grown ring's outer edge (`ringRect` from `Lay`). Out of combat only (pending till
+`PLAYER_REGEN_ENABLED`), nothing of Edit Mode's called or hooked; the game's own offsets are read whenever the box is not
+the one we set (the game may anchor it after ours at login) and set back when ours goes. The targets of target have no
+box; the party's is on `PartyFrame`, round all the members, and is left as it is. Seen in game: the box round the
+taller frames, working ("pretty well"). From a review: the box takes in the ring only when it is drawn. Seen in game since: no Edit Mode issues over a drag, snap, save, `/reload` and combat.
 
 Seen in game: the resting "zzz" and the target's cast bar fine. A druid's extra mana bar has its own player art
 (`AlternatePowerFrameTexture`): while it shows, the game's frame is given back.

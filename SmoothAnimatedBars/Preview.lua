@@ -422,7 +422,11 @@ local function Lay(f, host, which, dh, dp, A, glow)
     local rx1 = rx0 + 2 * half * s
     local over = { math.max(0, -rx0), math.max(0, -(ncy - half * s)), math.max(0, rx1 - W),
                    math.max(0, ncy + half * s - (H + D)) }
-    return { scale = s, ring = ring ~= nil, circled = circled, atlas = A, Moved = Moved, over = over }
+    -- ringRect: the grown ring's outer edge, left, top, right and bottom in the frame's units (y down), for the Edit
+    -- Mode box.
+    local ringX0 = X(ncx - R * s, ncx + R * s)
+    return { scale = s, ring = ring ~= nil, circled = circled, atlas = A, Moved = Moved, over = over,
+             ringRect = { ringX0, ncy - R * s, ringX0 + 2 * R * s, ncy + R * s } }
 end
 
 -- The frame art on f (its layout's size, dh + dp taller) with the health slot dh taller and the power slot dp, the
@@ -518,7 +522,7 @@ local function Bar(f, top, spec, setup)
         return bar
     end
     bar.state = ns.Bars.Preview(bar, { key = setup.key, unit = setup.unit, kind = setup.kind, token = setup.token,
-                                       frame = setup.frame, class = setup.class })
+                                       frame = setup.frame, class = setup.class, threat = setup.threat })
     return bar
 end
 
@@ -707,8 +711,9 @@ local function Frame(parent, which, as, live)
         token, powerMax, info = "MANA", 350, PowerBarColor and PowerBarColor.MANA
     end
     local key = as or which
+    -- With threat colours on (Bars.threat), a target's or focus's example shows the safe one, as its plate does.
     f.health = Bar(f, top, L.health, { key = key .. "Health", unit = side.unit, kind = "health", frame = side.frame,
-        max = which == "player" and 271 or 210, live = live })
+        max = which == "player" and 271 or 210, live = live, threat = "safe" })
     f.power = Bar(f, top, L.power, { key = key .. "Power", unit = side.unit, kind = "power", token = token,
         frame = side.frame, max = powerMax, color = info and { info.r, info.g, info.b } or { 0, 0, 1 },
         fillAtlas = which == "player" and info and info.atlas or nil, live = live })
@@ -1271,12 +1276,13 @@ end
 -- real plates.
 
 local PLATE_W, PLATE_H = 150, 13
--- name, level, unit colour, colour setting it follows ("plate" or "friend"), on/off setting, targeted, place. The
--- left column leaves room for the kill icon left of the target's bar (Marker.lua), and the whole stays centred.
+-- name, level, unit colour, colour setting it follows ("plate" or "friend"), on/off setting, targeted, place, and the
+-- threat it shows with threat colours on (Bars.threat): each enemy one of the three. The left column leaves room for
+-- the kill icon left of the target's bar (Marker.lua), and the whole stays centred.
 local PLATES = {
-    { "Defias Pillager", 18, { 1, 0, 0 }, "plate", "plateHealth", true, 40, -24 },
-    { "Defias Smuggler", 17, { 1, 0, 0 }, "plate", "plateHealth", false, 40, -70 },
-    { "Mottled Boar", 16, { 1, 1, 0 }, "plate", "plateHealth", false, 280, -24 },
+    { "Defias Pillager", 18, { 1, 0, 0 }, "plate", "plateHealth", true, 40, -24, "safe" },
+    { "Defias Smuggler", 17, { 1, 0, 0 }, "plate", "plateHealth", false, 40, -70, "warn" },
+    { "Mottled Boar", 16, { 1, 1, 0 }, "plate", "plateHealth", false, 280, -24, "danger" },
     { "Stormwind Guard", 25, { 0, 1, 0 }, "friend", "plateFriendly", false, 280, -70 },
 }
 -- Health as fractions, looped: { seconds, the target's, the second enemy's, the boar's, the guard's }.
@@ -1304,7 +1310,7 @@ local PLATE_DOTS = {
 }
 
 local function Plate(holder, top, spec)
-    local name, level, color, frame, key, targeted, x, y = unpack(spec)
+    local name, level, color, frame, key, targeted, x, y, threat = unpack(spec)
     local bar = CreateFrame("StatusBar", nil, holder)
     bar:SetSize(PLATE_W, PLATE_H)
     bar:SetPoint("TOPLEFT", x, y)
@@ -1360,7 +1366,7 @@ local function Plate(holder, top, spec)
     label:SetText(name)
 
     bar.state = ns.Bars.Preview(bar, { key = key, frame = frame, unit = frame == "friend" and "player" or "target",
-                                       kind = "health", plate = true })
+                                       kind = "health", plate = true, threat = threat })
     return bar
 end
 
@@ -1565,6 +1571,218 @@ function Preview.CreateBreath(parent)
         if bar.state.kind ~= kind then ns.Bars.mirror.SetKind(bar.state, kind) end
     end
     holder:SetKind("breath")
+    holder.bar, holder.bars = bar, { bar }
+    return holder
+end
+
+-- The player's cast bar (CastBar.lua): the game's art for it (Mainline/CastingBarFrame.xml, at its 208 x 11) with a
+-- liquid in it, playing a cast to its end, a channel running out, a craft, and a cast cut short, in turn; or only the kind
+-- holder:Follow names (the editor's open card). Its art is the bar's own textures, as the game's, so the liquid sorts
+-- under the border, spark and text as it does in game (Bars.lua, spot.cast).
+local CAST_W, CAST_H = 208, 11
+-- Each kind's run: how long it fills or empties, how far a cut-short cast gets, and how long it rests after.
+local CAST_RUN = {
+    cast = { time = 1.8, rest = 0.7, text = "Fireball" },
+    channel = { time = 2.4, rest = 0.6, text = "Arcane Missiles" },
+    craft = { time = 2.4, rest = 0.7, text = "Copper Bar" },
+    interrupted = { time = 1.0, upTo = 0.55, rest = 1.2, text = "Fireball", cut = "Interrupted" },
+}
+local CAST_ORDER = { "cast", "channel", "craft", "interrupted" }
+
+-- The cast bar's art on a bar of any height (Bar Height for the cast bar, castBarHeight: the editor's example and your
+-- taller cast bar, CastBar.lua): its background stretched, its border sliced so its top and bottom edges keep their size
+-- (CAST_CAP of its 15 high each, measured on the capture: branding/art/cast-border.png) and only the clear middle
+-- stretches, and the spark (the pip) as tall as the bar and the 4.5 it stands out above and below. The border's slices
+-- are the atlas's file by ID with coordinates (SetAtlas and then SetTexCoord draws nothing); without its file the whole
+-- atlas is stretched. Returns the pieces; Preview.CastArtHeight sizes the spark.
+Preview.CAST_CAP = 4 / 15
+function Preview.CastArt(bar)
+    local art = {}
+    art.bg = bar:CreateTexture(nil, "BACKGROUND", nil, 2)
+    if not Atlas(art.bg, "ui-castingbar-background") then art.bg:SetColorTexture(0, 0, 0, 0.6) end
+    art.bg:SetPoint("TOPLEFT", -1, 1)
+    art.bg:SetPoint("BOTTOMRIGHT", 1, -1)
+    local A = AtlasPlace("ui-castingbar-frame", 1, 1)
+    local cap = 15 * Preview.CAST_CAP
+    art.border = {}
+    if A and A.file then
+        local c = (A.b - A.t) * Preview.CAST_CAP
+        local cuts = { { A.t, A.t + c }, { A.t + c, A.b - c }, { A.b - c, A.b } }
+        for i = 1, 3 do
+            local t = bar:CreateTexture(nil, "ARTWORK", nil, 4)
+            t:SetTexture(A.file)
+            t:SetTexCoord(A.l, A.r, cuts[i][1], cuts[i][2])
+            art.border[i] = t
+        end
+        local top, mid, bottom = art.border[1], art.border[2], art.border[3]
+        top:SetPoint("TOPLEFT", bar, "TOPLEFT", -2, 2)
+        top:SetPoint("TOPRIGHT", bar, "TOPRIGHT", 2, 2)
+        top:SetHeight(cap)
+        bottom:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT", -2, -2)
+        bottom:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 2, -2)
+        bottom:SetHeight(cap)
+        mid:SetPoint("TOPLEFT", top, "BOTTOMLEFT")
+        mid:SetPoint("BOTTOMRIGHT", bottom, "TOPRIGHT")
+    else
+        local t = bar:CreateTexture(nil, "ARTWORK", nil, 4)
+        if not Atlas(t, "ui-castingbar-frame") then t:SetColorTexture(0, 0, 0, 0) end
+        t:SetPoint("TOPLEFT", -2, 2)
+        t:SetPoint("BOTTOMRIGHT", 2, -2)
+        art.border[1] = t
+    end
+    -- The spark: a frame of its own over the bar's art (one alpha for its three slices), its tapered ends kept at
+    -- their size and only its solid middle stretched (asked for: stretched whole, a taller bar's spark became a long
+    -- capsule, "the leading edge is not scaling well").
+    art.spark = CreateFrame("Frame", nil, bar)
+    art.spark:SetFrameLevel(bar:GetFrameLevel() + 3) -- over the liquid, which sits at the bar's own level
+    art.sparkSlices = {}
+    for i = 1, 3 do art.sparkSlices[i] = art.spark:CreateTexture(nil, "OVERLAY", nil, 2) end
+    local top, mid, bottom = art.sparkSlices[1], art.sparkSlices[2], art.sparkSlices[3]
+    top:SetPoint("TOPLEFT")
+    top:SetPoint("TOPRIGHT")
+    top:SetHeight(20 * Preview.CAST_SPARK_CAP)
+    bottom:SetPoint("BOTTOMLEFT")
+    bottom:SetPoint("BOTTOMRIGHT")
+    bottom:SetHeight(20 * Preview.CAST_SPARK_CAP)
+    mid:SetPoint("TOPLEFT", top, "BOTTOMLEFT")
+    mid:SetPoint("BOTTOMRIGHT", bottom, "TOPRIGHT")
+    Preview.CastSparkAtlas(art, "ui-castingbar-pip")
+    return art
+end
+
+-- The spark's tapered ends: 4.5 of its 20 high each, as far as it stands past the game's bar (measured on the capture:
+-- branding/art/cast-spark.png), so at the game's height it is the game's pip.
+Preview.CAST_SPARK_CAP = 4.5 / 20
+
+-- The spark's art (the pip, or the red one once interrupted) on its three slices, by its file with coordinates; without
+-- the file, the whole atlas stretched on the middle slice.
+function Preview.CastSparkAtlas(art, name)
+    art.sparkAtlas = name
+    local top, mid, bottom = art.sparkSlices[1], art.sparkSlices[2], art.sparkSlices[3]
+    local A = AtlasPlace(name, 1, 1)
+    if A and A.file then
+        local c = (A.b - A.t) * Preview.CAST_SPARK_CAP
+        local cuts = { { A.t, A.t + c }, { A.t + c, A.b - c }, { A.b - c, A.b } }
+        for i, t in ipairs(art.sparkSlices) do
+            t:SetTexture(A.file)
+            t:SetTexCoord(A.l, A.r, cuts[i][1], cuts[i][2])
+            t:Show()
+        end
+    else
+        top:Hide()
+        bottom:Hide()
+        mid:ClearAllPoints()
+        mid:SetAllPoints(art.spark)
+        if not Atlas(mid, name) then mid:SetColorTexture(1, 1, 1, 0.8) end
+    end
+end
+
+function Preview.CastArtHeight(art, h)
+    art.spark:SetSize(8, h + 9)
+end
+
+function Preview.CreateCast(parent)
+    local holder = CreateFrame("Frame", nil, parent)
+    holder:SetSize(CAST_W, CAST_H + 12)
+    local bar = CreateFrame("StatusBar", nil, holder)
+    bar:SetSize(CAST_W, CAST_H)
+    -- From its text box's top: taller (castBarHeight), the bar grows up from its bottom, as yours does in game.
+    bar:SetPoint("BOTTOMLEFT", holder, "BOTTOMLEFT", 0, 12)
+    -- The text box keeps the game's place: 23 high, from 11 above the bar's bottom (the game's top) to 12 under it.
+    local box = bar:CreateTexture(nil, "BACKGROUND", nil, 0)
+    if not Atlas(box, "ui-castingbar-textbox") then box:SetColorTexture(0, 0, 0, 0.6) end
+    box:SetSize(CAST_W, CAST_H + 12)
+    box:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT", 0, -12)
+    local art = Preview.CastArt(bar)
+    local fill = bar:CreateTexture(nil, "ARTWORK")
+    if not Atlas(fill, "ui-castingbar-filling-standard") then fill:SetColorTexture(1, 0.8, 0.2, 1) end
+    bar:SetStatusBarTexture(fill)
+    bar:SetMinMaxValues(0, 1)
+    bar:SetValue(0)
+    bar.text = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bar.text:SetSize(185, 16)
+    bar.text:SetPoint("TOP", bar, "BOTTOM", 0, 1) -- the game's 10 under the top of its 11 high bar
+    local spark = art.spark
+    Preview.CastArtHeight(art, CAST_H)
+    -- The bar's height (castBarHeight), laid out again only when it changes.
+    function holder.SetBarHeight(_, h)
+        h = math.max(CAST_H, tonumber(h) or CAST_H)
+        if holder.barHeight == h then return end
+        holder.barHeight = h
+        bar:SetHeight(h)
+        holder:SetHeight(h + 12)
+        Preview.CastArtHeight(art, h)
+    end
+    holder.castKind = "cast"
+    bar.state = ns.Bars.Preview(bar, { key = "castBar", frame = "cast", unit = "player", kind = "cast", cast = true,
+                                       exact = true, label = "preview cast bar",
+                                       -- Sliced for the tallest it can be (castBarHeight), as your taller bar is.
+                                       rows = ns.Liquid.RowsFor(ns.CastBar.Tall.MAX),
+                                       choice = function() return ns.CastBar.Choice(holder.castKind) end,
+                                       gameTheme = function() return ns.CastBar.THEMES[holder.castKind] end,
+                                       -- On while any cast bar is, as the editor's cards are (their anyOf).
+                                       want = function()
+                                           local Get = ns.Core.Get
+                                           return Get("castBar") or Get("targetCastBar") or Get("focusCastBar")
+                                       end,
+                                       -- Its particles build up as the cast nears its end, as on the real bars.
+                                       update = function(b)
+                                           local v = bar:GetValue()
+                                           local f = holder.castKind == "channel" and 1 - v or v
+                                           b.liquid.ambientGain = f ^ ns.CastBar.BUILD
+                                           b.liquid.ownPace = true
+                                       end })
+    local step, t, follow = 1, 0, nil
+    local function Kind(kind)
+        if holder.castKind == kind then return end
+        holder.castKind = kind
+        ns.Bars.Recolor(bar)
+    end
+    local function Splash(intensity)
+        local b = bar.state
+        if b and b.live then b.liquid:Splash(intensity, b.width * 0.65, b.width) end
+    end
+    holder:SetScript("OnUpdate", function(_, elapsed)
+        t = t + elapsed * (holder.speed or 1)
+        local name = follow or CAST_ORDER[step]
+        local run = CAST_RUN[name]
+        local frac
+        if name == "channel" then
+            Kind("channel")
+            frac = math.max(0, 1 - t / run.time)
+        elseif name == "interrupted" then
+            local cut = t >= run.time * run.upTo
+            Kind(cut and "interrupted" or "cast")
+            -- Cut short: held where it was, then the game fills it, red, to its end.
+            frac = cut and (t >= run.time * run.upTo + 0.3 and 1 or run.upTo) or (t / run.time)
+            if cut and not holder.splashed then
+                holder.splashed = true
+                Splash(ns.CastBar.INTERRUPT)
+            end
+        else
+            Kind(name == "craft" and "craft" or "cast")
+            frac = math.min(1, t / run.time)
+        end
+        local ended = name ~= "interrupted" and t >= run.time
+        if ended and not holder.splashed then
+            holder.splashed = true
+            Splash(ns.CastBar.FINISH)
+        end
+        bar:SetValue(frac)
+        bar.text:SetText(name == "interrupted" and t >= run.time * run.upTo and run.cut or run.text)
+        spark:SetShown(not ended and not (name == "interrupted" and t >= run.time * run.upTo + 0.3))
+        spark:SetPoint("CENTER", bar, "LEFT", frac * CAST_W, 0)
+        if t >= run.time + run.rest then
+            t, holder.splashed = 0, nil
+            if not follow then step = step % #CAST_ORDER + 1 end
+        end
+    end)
+    -- Plays only this kind (the editor's open card's), or every kind in turn (nil).
+    function holder.Follow(_, kind)
+        if follow == kind then return end
+        follow, t, holder.splashed = kind, 0, nil
+    end
+    function holder.SetScene() end -- the frames' scenes are not a cast bar's
     holder.bar, holder.bars = bar, { bar }
     return holder
 end

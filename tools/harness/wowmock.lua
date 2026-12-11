@@ -74,8 +74,24 @@ function Region:SetAllPoints(rel)
         self:SetPoint("BOTTOMRIGHT")
     end
 end
-function Region:GetPoint()
-    for p, v in pairs(self.points) do return p, v.rel, v.relPoint, v.x, v.y end
+-- The points in a fixed order (the client's index; Edit Mode reads GetPoint(1) of a box set TOPLEFT then BOTTOMRIGHT as
+-- its top left).
+local POINT_ORDER = { "TOPLEFT", "TOP", "TOPRIGHT", "LEFT", "CENTER", "RIGHT", "BOTTOMLEFT", "BOTTOM", "BOTTOMRIGHT" }
+function Region:GetPoint(index)
+    index = index or 1
+    local n = 0
+    for _, p in ipairs(POINT_ORDER) do
+        local v = self.points[p]
+        if v then
+            n = n + 1
+            if n == index then return p, v.rel, v.relPoint, v.x, v.y end
+        end
+    end
+end
+function Region:GetNumPoints()
+    local n = 0
+    for _ in pairs(self.points) do n = n + 1 end
+    return n
 end
 function Region:SetWidth(w) self.w = w end
 function Region:SetHeight(h) self.h = h end
@@ -145,6 +161,8 @@ end
 function Region:Show() setShown(self, true) end
 function Region:Hide() setShown(self, false) end
 function Region:IsShown() return self.shown end
+-- To the top of its strata (toplevel frames do so themselves when clicked).
+function Region:Raise() self.raised = (self.raised or 0) + 1 end
 function Region:SetShown(v) setShown(self, v) end
 function Region:SetScrollChild(child) self.scrollChild = child end
 function Region:EnableMouseWheel(v) self.mouseWheel = v end
@@ -307,8 +325,11 @@ function Region:SetTextColor(r, g, b, a)
     self.textColor = { r, g, b }
     if a ~= nil then self.alpha = a end
 end
+-- Until a colour is set, the font object's own, as the client answers: the Normal ones gold, Disable grey, the rest white.
 function Region:GetTextColor()
-    local c = self.textColor or { 1, 1, 1 }
+    local t = self.template or ""
+    local c = self.textColor or (t:find("^GameFontNormal") and { 1, 0.82, 0 })
+        or (t:find("^GameFontDisable") and { 0.5, 0.5, 0.5 }) or { 1, 1, 1 }
     local a = self.alpha
     if a == nil then a = 1 end
     return c[1], c[2], c[3], a
@@ -366,6 +387,7 @@ local FONT_OBJECTS = {
     GameFontNormal = true, GameFontNormalSmall = true, GameFontNormalLarge = true, GameFontNormalHuge = true,
     GameFontHighlight = true, GameFontHighlightSmall = true, GameFontHighlightLarge = true,
     GameFontHighlightHuge = true, GameFontDisableSmall = true,
+    GameFontHighlightMedium = true, -- Edit Mode's setting rows' (Blizzard_EditMode/Shared/EditModeTemplates.xml)
     TextStatusBarText = true, WhiteLargeNumberFont = true,
 }
 function Region:CreateFontString(_, layer, template)
@@ -421,7 +443,10 @@ local ROW_TEMPLATES = {
 }
 local TEMPLATES = { MinimalScrollBar = true, UIPanelButtonTemplate = true, UIRadioButtonTemplate = true,
                     UICheckButtonTemplate = true, MinimalSliderWithSteppersTemplate = true,
-                    ButtonFrameTemplate = true, BackdropTemplate = true, RogueComboPointTemplate = true }
+                    ButtonFrameTemplate = true, BackdropTemplate = true, RogueComboPointTemplate = true,
+                    InputBoxTemplate = true,
+                    -- The Edit Mode dialog's border and close button (Blizzard_EditMode/Shared/EditModeDialogs.xml).
+                    DialogBorderTranslucentTemplate = true, UIPanelCloseButton = true }
 -- The game's slider with steppers (Blizzard_SharedXML, MinimalSliderWithSteppersMixin): Init(value, min, max, steps),
 -- callbacks on its value changing (RegisterCallback with the mixin's Event.OnValueChanged), SetValue kept in range and
 -- calling them when the value changes, as the slider's OnValueChanged does in the client.
@@ -551,11 +576,54 @@ function __makeModel(f)
     function f:GetModelAlpha() return self.modelAlpha end
 end
 
+-- An edit box (EditBoxAPI): its text, a letter limit, and keyboard focus, one box at a time (__focus). __type(box, text)
+-- types into it as a player would (taking focus, kept to its limit), __key(box, "ENTER" or "ESCAPE") presses a key in it,
+-- running its scripts as the client does; ClearFocus runs OnEditFocusLost.
+__focus = nil
+local function makeEditBox(f)
+    f.kind2, f.text, f.maxLetters = "EditBox", "", 0
+    function f:SetText(t) assert(type(t) == "string", "EditBox:SetText(text)"); self.text = t end
+    function f:GetText() return self.text end
+    function f:SetAutoFocus(on) self.autoFocus = on end
+    function f:SetMaxLetters(n) assert(type(n) == "number", "SetMaxLetters(n)"); self.maxLetters = n end
+    function f:HasFocus() return __focus == self end
+    -- The highlighted text, from start to stop (0, 0 for none; the template highlights it all on focus).
+    function f:HighlightText(start, stop) self.highlight = { start or 0, stop or -1 } end
+    function f:SetFocus() __focus = self end
+    function f:ClearFocus()
+        if __focus ~= self then return end
+        __focus = nil
+        if self.scripts.OnEditFocusLost then self.scripts.OnEditFocusLost(self) end
+    end
+end
+function __type(box, text)
+    if __focus ~= box then
+        if __focus then __focus:ClearFocus() end
+        __focus = box
+    end
+    -- Letters, not bytes, as the client counts them.
+    if box.maxLetters > 0 then
+        local n = 0
+        for at in text:gmatch("()[^\128-\191]") do
+            n = n + 1
+            if n > box.maxLetters then text = text:sub(1, at - 1) break end
+        end
+    end
+    box.text = text
+end
+function __key(box, key)
+    local script = key == "ENTER" and "OnEnterPressed" or key == "ESCAPE" and "OnEscapePressed"
+    assert(script, "__key: ENTER or ESCAPE")
+    if box.scripts[script] then box.scripts[script](box) end
+end
+
 function CreateFrame(frameType, name, parent, template)
     assert(template == nil or ROW_TEMPLATES[template] or TEMPLATES[template], "unknown template " .. tostring(template))
+    assert(template ~= "InputBoxTemplate" or frameType == "EditBox", "InputBoxTemplate is an EditBox's")
     local f = NewRegion("Frame", parent, "BACKGROUND", 0)
     __frames[#__frames + 1] = f
     if name then _G[name], f.name = f, name end
+    if frameType == "EditBox" then makeEditBox(f) end
     if frameType == "StatusBar" then __makeStatusBar(f) end
     if frameType == "PlayerModel" then __makeModel(f) end
     if template == "BackdropTemplate" then makeBackdrop(f) end
@@ -736,6 +804,9 @@ function strsplit(sep, s, n)
     return unpack(out)
 end
 
+-- The client's shows the error and carries on; the mock's raises it, so a test sees it.
+function geterrorhandler() return function(err) error(err, 0) end end
+
 function hooksecurefunc(t, method, fn)
     local orig = t[method]
     t[method] = function(...)
@@ -825,8 +896,14 @@ function StatusBar:SetOrientation(o)
     self.orientation = o
 end
 function StatusBar:GetOrientation() return self.orientation or "HORIZONTAL" end
+-- A texture, or an atlas's name as the game's cast bar gives (UpdateBarFillTexture): then its fill takes that atlas,
+-- at full alpha again (assumed of the client, so a liquid must hide the fill afresh).
 function StatusBar:SetStatusBarTexture(t)
-    assert(type(t) == "table" and t.kind == "Texture", "SetStatusBarTexture takes a texture here")
+    if type(t) == "string" then
+        self.fill.atlas, self.fill.file, self.fill.alpha = t, nil, 1
+        return
+    end
+    assert(type(t) == "table" and t.kind == "Texture", "SetStatusBarTexture takes a texture or an atlas name")
     self.fill = t
 end
 local function NewStatusBar(name, parent, w, h)
@@ -938,6 +1015,140 @@ PetFrameHealthBarMask = PetFrameHealthBar:CreateMaskTexture()
 PetFrameManaBarMask = PetFrameManaBar:CreateMaskTexture()
 PetFrame.healthbar, PetFrame.manabar = PetFrameHealthBar, PetFrameManaBar
 __segments(PetFrameHealthBar, nil, PetFrame)
+-- The cast bars (Blizzard_UIPanels_Game, CastingBarFrame.lua and Mainline/CastingBarFrame.xml on Forever's branch):
+-- the player's, a StatusBar of 208x11 (PlayerCastingBarFrame), and the target's and focus's under their frames, 150x10
+-- (TargetSpellBarTemplate, the frame's .spellbar, named <frame>SpellBar). Hidden until a cast; their border, spark,
+-- flash and text are their own textures. The game fills each from its own OnUpdate; __cast starts a cast as the
+-- game's handlers would (the art swapped by atlas name, range set, shown, the events fired), and the bar fills itself,
+-- flashes its "full" art when done and fades out.
+local function CastBarOf(cb)
+    cb.shown = false
+    cb.Background = cb:CreateTexture(nil, "BACKGROUND", nil, 2)
+    cb.Border = cb:CreateTexture(nil, "ARTWORK", nil, 4)
+    cb.Flash = cb:CreateTexture(nil, "OVERLAY", nil, 1)
+    cb.Text = cb:CreateFontString(nil, "OVERLAY")
+    cb.Spark = cb:CreateTexture(nil, "OVERLAY", nil, 2)
+    cb:SetScript("OnUpdate", function(self, dt)
+        if self.casting then
+            self.v = self.v + dt
+            if self.v >= self.maxV then
+                self:SetValue(self.maxV)
+                self.casting = nil
+                self:SetStatusBarTexture("ui-castingbar-full-standard")
+                self.fadeIn = 0.5
+                return
+            end
+            self:SetValue(self.v)
+        elseif self.channeling then
+            self.v = self.v - dt
+            if self.v <= 0 then
+                self.channeling = nil
+                self.fadeIn = 0.5
+                return
+            end
+            self:SetValue(self.v)
+        elseif self.fadeIn then
+            self.fadeIn = self.fadeIn - dt
+            if self.fadeIn <= 0 then
+                self.fadeIn = nil
+                self:Hide()
+            end
+        end
+    end)
+    return cb
+end
+PlayerCastingBarFrame = CastBarOf(NewStatusBar("PlayerCastingBarFrame", UIParent, 208, 11))
+TargetFrameSpellBar = CastBarOf(NewStatusBar("TargetFrameSpellBar", TargetFrame, 150, 10))
+FocusFrameSpellBar = CastBarOf(NewStatusBar("FocusFrameSpellBar", FocusFrame, 150, 10))
+TargetFrame.spellbar, FocusFrame.spellbar = TargetFrameSpellBar, FocusFrameSpellBar
+-- Your cast bar's Edit Mode box (EditModeCastBarSystemMixin:AnchorSelectionFrame, free of the player frame): from its
+-- top left to 12 under its bottom right (editModeSelectionBottomOffset), anchored once by the game.
+do
+    local sel = CreateFrame("Frame", nil, PlayerCastingBarFrame)
+    PlayerCastingBarFrame.Selection = sel
+    sel:SetPoint("TOPLEFT", PlayerCastingBarFrame, "TOPLEFT", 0, 0)
+    sel:SetPoint("BOTTOMRIGHT", PlayerCastingBarFrame, "BOTTOMRIGHT", 0, -12)
+    sel:Hide()
+end
+__castBars = { player = PlayerCastingBarFrame, target = TargetFrameSpellBar, focus = FocusFrameSpellBar }
+-- What each unit is casting, for UnitCastingInfo and UnitChannelInfo: { kind, name, trade, guid }, the name secret
+-- where asked; trade is its isTradeSkill (the sixth return, as the client's), true, false or secret, and guid the
+-- castID (a cast's seventh return), the GUID its events carry.
+__casting = {}
+function UnitCastingInfo(unit)
+    local c = __casting[unit]
+    if c and c.kind == "cast" then return c.name, c.name, 136243, 0, 1000, c.trade, c.guid, false, 1 end
+end
+function UnitChannelInfo(unit)
+    local c = __casting[unit]
+    if c and c.kind == "channel" then return c.name, c.name, 136243, 0, 1000, c.trade, false, 1 end
+end
+__castGUID = 0
+-- A cast (kind "cast") or channel ("channel") of dur seconds starting on a unit's bar (the player's if none), as the
+-- game shows it; "craft" is a crafting cast (isTradeSkill true), "craft secret" one whose isTradeSkill came secret.
+function __cast(kind, dur, unit)
+    unit = unit or "player"
+    local cb = __castBars[unit]
+    __castGUID = __castGUID + 1
+    local guid = "Cast-" .. __castGUID
+    local trade = false
+    if kind == "craft" then trade = true elseif kind == "craft secret" then trade = __secret(true) end
+    if kind ~= "channel" then kind = "cast" end
+    __casting[unit] = { kind = kind, name = "Spell", trade = trade, guid = guid }
+    cb:SetStatusBarTexture(kind == "channel" and "ui-castingbar-filling-channel"
+        or trade == true and "ui-castingbar-filling-applyingcrafting" or "ui-castingbar-filling-standard")
+    cb.maxV, cb.fadeIn = dur, nil
+    cb:SetMinMaxValues(0, dur)
+    if kind == "channel" then
+        cb.v, cb.channeling, cb.casting = dur, true, nil
+    else
+        cb.v, cb.casting, cb.channeling = 0, true, nil
+    end
+    cb:SetValue(cb.v)
+    if trade == true and unit ~= "player" then
+        -- The target's and focus's bars are set up with showTradeSkills false: the game hides them for a trade skill
+        -- (HandleCastStart), and does not fill them.
+        cb.casting, cb.channeling = nil, nil
+        cb:Hide()
+    else
+        cb:Show()
+    end
+    __fire(kind == "channel" and "UNIT_SPELLCAST_CHANNEL_START" or "UNIT_SPELLCAST_START", unit, guid, 1)
+    return guid
+end
+-- After an interrupt the game holds the bar for its InterruptSparkAnim (0.1 s), then fills it to full in red
+-- (ApplyInterruptFilledState), a channel's as a cast's.
+local function InterruptFill(cb)
+    C_Timer.After(0.1, function()
+        cb.v = cb.maxV
+        cb:SetValue(cb.maxV)
+    end)
+end
+-- The cast's end as the game reports it: "done" (succeeded, then stopped), "interrupted", or a channel's "channel
+-- done" or "channel interrupted" stop.
+function __castEnd(how, guid, unit)
+    unit = unit or "player"
+    local cb = __castBars[unit]
+    __casting[unit] = nil
+    if cb.channeling or how == "channel done" or how == "channel interrupted" then
+        cb.channeling = nil
+        if how == "channel interrupted" then
+            cb:SetStatusBarTexture("ui-castingbar-interrupted")
+            InterruptFill(cb)
+        end
+        __fire("UNIT_SPELLCAST_CHANNEL_STOP", unit, guid, 1, how == "channel interrupted" and "Player-1" or nil)
+    elseif how == "interrupted" then
+        cb.casting = nil
+        cb:SetStatusBarTexture("ui-castingbar-interrupted")
+        InterruptFill(cb)
+        __fire("UNIT_SPELLCAST_INTERRUPTED", unit, guid, 1)
+        __fire("UNIT_SPELLCAST_STOP", unit, guid, 1)
+    else
+        __fire("UNIT_SPELLCAST_SUCCEEDED", unit, guid, 1)
+        __fire("UNIT_SPELLCAST_STOP", unit, guid, 1)
+    end
+    cb.fadeIn = 0.5
+end
 -- The Personal Resource Display (Blizzard_PersonalResourceDisplay, forever branch): health in a container, power, and
 -- the mana a druid's form takes off the power bar (AlternatePowerBar, hidden unless the player is a druid in a form).
 -- PersonalResourceStatusBar bars: the plates' art, no mask, texts TextString, LeftText and RightText (TextStatusBar,
@@ -1140,6 +1351,15 @@ do
     PetHitIndicator = NewRegion("FontString", petTexts)
     PetHitIndicator:Hide()
     PetName.text = "Wolf"
+    -- Edit Mode's boxes (EditModeUnitFrameSystemMixin:AnchorSelectionFrame), anchored once by the game.
+    for _, e in ipairs({ { PlayerFrame, 20, -16, -20, 18 }, { TargetFrame, 20, -16, -20, 18 },
+                         { FocusFrame, 20, -16, -20, 18 }, { PetFrame, 4, -3, -4, 6 } }) do
+        local sel = CreateFrame("Frame", nil, e[1])
+        e[1].Selection = sel
+        sel:SetPoint("TOPLEFT", e[1], "TOPLEFT", e[2], e[3])
+        sel:SetPoint("BOTTOMRIGHT", e[1], "BOTTOMRIGHT", e[4], e[5])
+        sel:Hide()
+    end
 end
 
 -- The target: nil for none, else { guid, name, dead }. Its health is secret like the player's.
@@ -1248,6 +1468,7 @@ __playerAuras, __aurasReadable = {}, false
 -- The player's debuffs, in order: __playerDebuffs[i] = { name, spellId, auraInstanceID, duration, ... }. Each one is
 -- secret unless __aurasReadable is set.
 __playerDebuffs = {}
+__playerBuffs = {}
 local function debuffAt(unit, i)
     assert(type(unit) == "string", "aura lookups need a unit")
     assert(type(i) == "number", "aura lookups need an index")
@@ -1281,7 +1502,15 @@ C_UnitAuras = {
         end
         return list
     end,
+    -- Buffs (HELPFUL): the player's __playerBuffs[i], a member's __units[unit].buffs[i] ({ spellId, sourceUnit,
+    -- expirationTime, ... }). In combat the client throws for addon code, as seen in game for the player's debuffs.
     GetAuraDataByIndex = function(unit, i, filter)
+        if filter and filter:find("HELPFUL") then
+            assert(type(unit) == "string" and type(i) == "number", "Usage: GetAuraDataByIndex(unit, index, filter)")
+            if __combat then error("Auras cannot be accessed when secret while tainted") end
+            local list = unit == "player" and __playerBuffs or (__units[unit] and __units[unit].buffs)
+            return list and list[i]
+        end
         if filter and not filter:find("HARMFUL") then return nil end
         return debuffAt(unit, i)
     end,
@@ -1439,10 +1668,110 @@ C_DamageMeter = {
         return { combatSpells = rows }
     end,
 }
-function UnitAffectingCombat(unit) return unit == "player" and __combat or false end
+-- The player in combat (__combat), or another unit whose entry has fighting set.
+function UnitAffectingCombat(unit)
+    if unit == "player" then return __combat end
+    local u = other(unit)
+    return u ~= nil and u.fighting == true
+end
+
+-- Threat (Forever's UnitThreatSituation: 0 to 3, or nil off the mob's threat list; SecretWhenUnitThreatStateRestricted):
+-- the player's on a mob is that unit's entry's threat (__target.threat, __units.nameplate1.threat). __threatSecret makes
+-- every answer secret. Only the player's own situation against a mob is mocked.
+__threatSecret = false
+function UnitThreatSituation(unit, mob)
+    assert(type(unit) == "string", "UnitThreatSituation(unit [, mobUnit])")
+    assert(mob == nil or type(mob) == "string", "UnitThreatSituation: mobUnit is a unit token")
+    if unit ~= "player" or not mob then return nil end
+    local u = other(mob)
+    local status = u and u.threat
+    if status ~= nil then assert(status >= 0 and status <= 3, "a threat status is 0 to 3") end
+    if __threatSecret then return __secret(status) end
+    return status
+end
+-- In a group: __inGroup, or a raid (__inRaid). A unit in it: a party or raid member, the player while grouped, or a
+-- mob's target ("nameplate1target") when its entry has onMember set (it is attacking someone of the group).
+__inGroup = false
+function IsInGroup() return __inGroup or __inRaid end
+function UnitInParty(unit)
+    assert(type(unit) == "string", "UnitInParty(unit)")
+    if unit == "player" then return IsInGroup() end
+    if __groupUnit(unit) then return true end
+    local mob = unit:match("^(.+)target$")
+    local u = mob and other(mob)
+    return u ~= nil and u.onMember == true
+end
+function UnitInRaid(unit)
+    assert(type(unit) == "string", "UnitInRaid(unit)")
+    if __inRaid and UnitInParty(unit) then return 1 end
+    return nil
+end
+-- The player's role in a group ("TANK", "HEALER", "DAMAGER" or "NONE"), and whether the game takes them for a tank
+-- (Blizzard_SharedXML UnitUtil.lua: a tank's aura, __tankAura, or the tank role).
+__role, __tankAura = "NONE", false
+function UnitGroupRolesAssigned(unit)
+    assert(unit == nil or type(unit) == "string", "UnitGroupRolesAssigned([unit])")
+    if unit == nil or unit == "player" then return __role end
+    local u = __units[unit]
+    return u and u.role or "NONE"
+end
+PlayerUtil = { IsPlayerEffectivelyTank = function() return __tankAura or __role == "TANK" end }
 
 GameTooltip = NewRegion("Frame", UIParent)
 GameTooltip.shown = false
+
+-- The game's popups (StaticPopup.lua): StaticPopup_Show(which, text1, text2, data) shows the dialog registered in
+-- StaticPopupDialogs[which] (nil when there is none), with an edit box when it asks for one, calling its OnShow(dialog,
+-- data); its edit box's scripts get the data too. __popup is the dialog shown last.
+StaticPopupDialogs = {}
+function StaticPopup_Show(which, _, _, data)
+    assert(type(which) == "string", "StaticPopup_Show(which, ...)")
+    local info = StaticPopupDialogs[which]
+    if not info then return nil end
+    local dialog = __popup or NewRegion("Frame", UIParent)
+    __popup = dialog
+    dialog.which, dialog.data, dialog.info = which, data, info
+    if info.hasEditBox then
+        dialog.editBox = dialog.editBox or CreateFrame("EditBox", nil, dialog)
+        function dialog:GetEditBox() return self.editBox end
+    end
+    dialog:Show()
+    if info.OnShow then info.OnShow(dialog, data) end
+    return dialog
+end
+
+-- The game's colour picker (Blizzard_ColorPickerFrame, Forever's Mainline): SetupColorPickerAndShow(info) keeps info's
+-- swatchFunc and cancelFunc and the colour it opened at (previousValues) on the frame itself, never info, sets its colour
+-- (SetColorRGB, whose OnColorSelect calls swatchFunc at once, before the player has picked anything) and shows it; it
+-- calls swatchFunc as the colour changes, and on Cancel, Escape or a mouse press anywhere outside it (its
+-- GLOBAL_MOUSE_DOWN) calls cancelFunc with previousValues and hides. __pickColor(r, g, b) drags it there,
+-- __cancelColor() presses Cancel, __clickOutsidePicker() presses the mouse elsewhere.
+ColorPickerFrame = NewRegion("Frame", UIParent)
+ColorPickerFrame.shown = false
+function ColorPickerFrame:SetupColorPickerAndShow(info)
+    assert(type(info) == "table" and type(info.r) == "number" and type(info.g) == "number" and type(info.b) == "number",
+        "SetupColorPickerAndShow(info): info.r, g and b")
+    assert(type(info.swatchFunc) == "function", "SetupColorPickerAndShow(info): info.swatchFunc")
+    self.swatchFunc, self.cancelFunc = info.swatchFunc, info.cancelFunc
+    self.previousValues = { r = info.r, g = info.g, b = info.b }
+    self.rgb = { info.r, info.g, info.b }
+    self.swatchFunc()
+    self:Show()
+end
+function ColorPickerFrame:GetColorRGB() return self.rgb[1], self.rgb[2], self.rgb[3] end
+function __pickColor(r, g, b)
+    assert(ColorPickerFrame.shown, "the colour picker is not open")
+    ColorPickerFrame.rgb = { r, g, b }
+    ColorPickerFrame.swatchFunc()
+end
+function __cancelColor()
+    local f = ColorPickerFrame
+    if f.cancelFunc then f.cancelFunc(f.previousValues) end
+    f:Hide()
+end
+function __clickOutsidePicker()
+    if ColorPickerFrame.shown then __cancelColor() end
+end
 function GameTooltip:SetOwner(owner) self.owner, self.lines = owner, {} end
 function GameTooltip:AddLine(text) self.lines[#self.lines + 1] = text end
 function GameTooltip:AddDoubleLine(left, right) self.lines[#self.lines + 1] = left .. " = " .. right end

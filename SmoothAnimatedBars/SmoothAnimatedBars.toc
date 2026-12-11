@@ -24,6 +24,7 @@ HealMarker.lua
 Shield.lua
 Soul.lua
 ManaRule.lua
+CastBar.lua
 SelfProbe.lua
 Adaptors\Adaptors.lua
 Adaptors\ClassicUIForever.lua
@@ -32,6 +33,7 @@ Options.lua
 Preview.lua
 TallFrames.lua
 Editor.lua
+EditModePanel.lua
 Capture.lua
 Wizard.lua
 WhatsNewData.lua

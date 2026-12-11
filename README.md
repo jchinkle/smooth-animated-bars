@@ -1,28 +1,40 @@
 <p align="center"><img src="https://raw.githubusercontent.com/Jordanburch101/smooth-animated-bars/refs/heads/main/branding/gallery/hero.webp" alt="Smooth Animated Bars: liquid health and rage bars on the player frame and liquid health and mana on the target frame, draining and refilling through a fight, the rage heating to a fiery orange as it climbs and bursting in sparks with each Heroic Strike"></p>
 
+<p align="center">
+  <a href="https://www.curseforge.com/wow/addons/smooth-animated-bars">Get the addon</a> ·
+  <a href="https://discord.gg/nTXV8yA3cK">Join the Discord</a>
+</p>
+
 # Smooth Animated Bars
 
 Liquid health and power bars for **WoW Forever**: your unit frame, your target's, pet's, focus's and target of
-target's, your party and raid, the Personal Resource Display and nameplates. It's the animated liquid from
-[Smooth Experience Bar](https://www.curseforge.com/wow/addons/smooth-experience-bar), with waves, swirls, bubbles,
-sparkles and lightning.
+target's, your party and raid, the Personal Resource Display, nameplates and your cast bars. It's the animated liquid
+from [Smooth Experience Bar](https://www.curseforge.com/wow/addons/smooth-experience-bar), with waves, swirls,
+bubbles, sparkles and lightning.
 
 Your frames stay the game's own; only the fill changes, unless you make their bars taller. A short setup on your first
 login lets you pick a look, or skip it.
 
 ## What you get
 
-- **Liquid in every bar** of your frame, your target's, pet's, focus's and target of target's, and your party's.
+- **Every bar** of your frame, your target's, pet's, focus's and target of target's, and your party's.
 - **Raid frames (optional):** health and power for every raid member, and for your party in raid-style frames.
 - **Nameplates (optional):** enemy and friendly nameplates, with your DoTs on every mob that has them.
 - **The Personal Resource Display:** the game's extra health and power bars, with everything your own frame gets.
+- **Cast bars:** yours, and your target's and focus's. Gold for a cast, green for a channel and red when
+  interrupted, the game's own colours, and blue for your crafting, with a splash as a cast lands. Pick any theme for
+  each, and make your own cast bar taller.
 - **Bar Height (optional):** make any frame's health and power bars taller, the frame drawn from the game's own art.
 - **The breath and fatigue bars:** the liquid in the bars the game shows under water and out in open sea, with
   bubbles rising off the breath bar and drops falling off the fatigue bar as they run out.
 - **Every power type:** mana, rage, energy and focus, in the game's colours.
 - **Follows the fight:** the liquid moves to wherever the game's bar is, and stirs with every hit, heal and tick.
-- **25 themes:** the game's colours, Class Color, Fire, Frost, Arcane, Shadow, Void and more. Each frame's health and
-  power can have its own.
+- **29 themes:** the game's colours, Class Color, Fire, Frost, Arcane, Shadow, Void, the cast bar's Spellfire,
+  Emerald, Crimson and Artisan, and more. Each frame's health and power can have its own.
+- **Themes of your own:** pick four colours and the theme whose look it takes, then use it on any bar, on every
+  character.
+- **Threat colours (optional):** enemy nameplates and your target's health in your own colours for safe, warning and
+  danger, from a tank's view or a damage dealer's.
 - **Effects you control:** waves, swirl, bubbles, sparkles, theme particles and lightning can each be turned off, for
   every bar or just one.
 - **Your DoTs on the target (optional):** your damage over time eats into your target's health as liquid, and a skull
@@ -80,6 +92,11 @@ Turn them on in the setup or under Nameplates in the editor. Enemy and friendly 
 - **Your DoTs on nameplates:** every mob with your DoTs shows them, even after you change target, with a skull beside
   its plate when they will kill it (Kill Icon on Nameplates).
 - **Health numbers** turned on in the game's nameplate settings show over the liquid.
+- **Threat colours** (Combat tab, off to start with): each enemy's health in your colour for how its threat stands
+  with you. As a tank: Safe while you hold it, Warning when someone is about to pull it off you, Danger once it is on
+  someone else. Otherwise: Safe while it is not on you, Warning when you are about to pull it, Danger once you have.
+  Auto takes a tank's view in a tank's stance, form or group role; or pick Tank or DPS & Healer. They show in a group,
+  or with a pet out, and can go on your target, focus and target of target too.
 
 ## Party frames
 
@@ -121,6 +138,27 @@ Personal Resource in the editor.
 - **Colours:** Same as Yours, or Game Colour (the display's own, including its class colour setting in Edit Mode).
 - **Druids in Cat or Bear Form** get the liquid in the mana bar underneath too.
 - **Shown only in combat** (an Edit Mode setting)? The liquid picks up where the bar is each time it appears.
+
+## Cast bars
+
+<p align="center"><img src="https://raw.githubusercontent.com/Jordanburch101/smooth-animated-bars/refs/heads/main/branding/gallery/cast.webp" alt="The player's cast bar with liquid in the game's colours: a gold Fireball filling to its spark and landing in a splash of sparks, a green Arcane Missiles channel running out with wisps lifting off it, a blue Runecloth Bandage being made with glints in it, and a Frostbolt cut short turning red"></p>
+<p align="center"><em>Cast bars: a Fireball lands, Arcane Missiles runs out, a Runecloth Bandage is made and a Frostbolt is interrupted.</em></p>
+
+Your cast bar, and your target's and focus's under their frames. On by default, under Cast Bar in the editor or in Edit
+Mode's Cast Bar options.
+
+- **The game's own colours:** gold for a cast, green for a channel, blue while you craft and red when a cast is
+  interrupted, matched to the game's own bars.
+- **Builds as the cast completes:** sparks, glints and wisps gather toward the end, with a splash as it lands.
+- **Calm at any speed:** a quick cast flows at the same gentle pace as a long one.
+- **Under the game's spark, border and spell name,** which stay on top.
+- **Pick any theme for each kind of cast,** or give any bar the four made for it: Spellfire, Emerald, Artisan and
+  Crimson.
+- **Crafting shows on your own bar,** as in the game: its target and focus bars leave crafting out.
+- **Cast Bar Height:** make your own cast bar taller, up to 30. It grows upward from the game's art, the spell's
+  name staying below it; locked under your player frame, it stays the game's size.
+
+<p align="center"><img src="https://raw.githubusercontent.com/Jordanburch101/smooth-animated-bars/refs/heads/main/branding/gallery/casts.png" alt="The cast bar's four looks, each mid-cast on the game's cast bar: gold for a cast, green for a channel, blue for crafting and red when interrupted" width="560"></p>
 
 ## Breath and fatigue bars
 
@@ -267,11 +305,23 @@ bar's.
   Kill Icon. Grey When Tagged by Others (also under Target).
 - **Effects tab:** Liquid Waves, Magic Swirl, Bubbles, Sparkles, Theme Particles and Lightning, for every bar. A bar
   can have its own on its Effects tab. Animation Frame Rate: how often a moving liquid redraws (60 by default).
-- **Combat tab:** DoT Marker and its Kill Icon, Heal Marker (play Healing to see it), Mana Regen Build-Up and Rage
-  Fury.
+- **Themes tab:** themes of your own. New Theme (or the + tile under Yours in a bar's colours, which starts from the
+  theme that bar shows, or Amethyst on Game Colour or Class Color), then its name, the theme whose look it takes (how it moves, its swirl and particles), and four
+  colours: the fill at the back and at the front, the glow, and the swirl and sparks. Every bar showing it changes as
+  you do. They are kept for every character, and show under Yours in every bar's colours.
+- **Combat tab**, in three parts:
+  - **Markers:** a card each for the DoT Marker, the Heal Marker (play Healing to see it) and the Shield, like a
+    bar's: on or off, what it shows, and a strip of its colours. Open one for its options (the DoT Marker's Kill Icon
+    on your target and on nameplates, and where each sits: on the portrait or a point of the target frame, or which
+    side of a nameplate's bar, with an X and Y offset; each shows while its icon is on) and its colours: the DoTs by school (bleeds, poisons, Shadow, Fire, Frost, Arcane, Holy), the heals by kind (Holy,
+    Nature, bandages, food, drink, other players'), and the shield's one colour. Click a colour to pick any theme for
+    it, your own too; each starts on its own look, and the marker keeps what it does (bandages' pluses, poisons'
+    skulls, a bleed's heartbeat). Weakened Soul is under them.
+  - **Threat:** Threat Colours on Nameplates and on Your Target, whose view they take, and their three colours.
+  - **Mana & Rage:** Mana Regen Build-Up and Rage Fury.
 - **Other Addons tab:** Other Addons' Bars (on to start with), and Your Colours on Their Bars (off to start with),
   which puts your colours on their bars instead of theirs, Game Colour meaning the game's own.
-- **Defaults** resets what's shown. **Run Setup** runs the setup again, and **What's New** shows recent changes.
+- **Defaults** resets what's shown (on the Combat tab, only the part shown). **Run Setup** runs the setup again, and **What's New** shows recent changes.
 
 The setup has eight quick steps: which bars you want, your colours, your target's, your party's, raid frames, how
 lively the liquid is, your DoTs, and nameplates, each shown on example frames. Skip leaves everything as it was.
@@ -282,6 +332,7 @@ lively the liquid is, your DoTs, and nameplates, each shown on example frames. S
 |---|---|
 | `/sab` | Open the editor |
 | `/sab off` / `/sab on` | The game's own bars everywhere, or the liquid back in your frames (raid frames and nameplates stay as they are) |
+| `/sab cast` | The game's own cast bars, or ours again: to compare them |
 | `/sab setup` | Run the setup again |
 | `/sab changes` | What changed in recent versions |
 | `/sab debug` | What each bar is doing, if something looks wrong |
@@ -323,7 +374,7 @@ Using another unit frame addon? Point its author to For addon authors below: it 
 ## For addon authors
 
 A unit frame addon that hides the game's frames can hand Smooth Animated Bars its own bars. The table is
-`SmoothAnimatedBars`, read-only, `apiVersion` 1:
+`SmoothAnimatedBars`, read-only, `apiVersion` 2 (2 takes nameplates, below):
 
 ```lua
 SmoothAnimatedBars.AddBar(bar, unit, kind [, options]) -- true if taken, false if declined
@@ -354,9 +405,24 @@ world.
 "party1"...); `kind` "health" or "power". Calling `AddBar` again with the same arguments does nothing, so it is safe
 from your update code. With a new unit (a party frame after a roster change) the liquid follows it. Bad arguments
 raise an error in your code. `AddBar` declines (returns false) a vertical bar, a bar of Smooth Animated Bars' own, a
-nameplate unit, a bar inside one of the game's aura buttons (below), a bar that fails to set up, and more than ten
+nameplate's power, a bar inside one of the game's aura buttons (below), a bar that fails to set up, more than ten
 party and raid members' bars at once (each is a liquid of its own; a raid frame would cost more than the game's frames
-together). Remove a bar before you throw it away.
+together), and a new nameplate while 25 already show. Remove a bar before you throw it away.
+
+**Nameplates of your own** (`apiVersion` 2 on; 1 declined them). Hand each plate's health bar over with the plate's
+token (`"nameplate3"`), and again with the new token whenever the plate goes to another unit. An enemy's plate then gets
+the player's DoTs, with Enemy Nameplates and Your DoTs on Nameplates on, measured against the mob's real health, so
+your bar may hold a percentage. With `theme = "settings"` or Your Colours on Their Bars it takes the colour chosen for
+enemy or friendly nameplates, Game Colour being your plate's own. The 25 are counted when a plate is first handed over:
+plates you hide and keep for the next mob don't count, and a plate already taken is taken again on a new token, so cap
+your own plates too. An older version declines the token, so check the version first:
+
+```lua
+local api = SmoothAnimatedBars
+if (api.apiVersion or 1) >= 2 then
+    api.AddBar(plate.health, plateToken, "health", { name = "My Plates" })
+end
+```
 
 **Aura timers can't take the liquid.** On Forever an addon can show a target's debuffs only through the game's
 `CustomAuraContainerTemplate`, and the bar handed to a button's `SetDurationBar` is the game's to drive. Once an aura

@@ -26,12 +26,23 @@ is for players. This file holds the rules and the traps; the rest is in `docs/`:
   (`docs/findings/breath.md`). One exception, asked for: while a bar height is not the game's (Bar Height,
   `docs/findings/taller-bars.md`), a frame of ours is drawn in place of the game's, and the game's pieces it redraws are
   faded (alpha 0) meanwhile and given their alpha back after. Nothing is ever drawn over or faded at the game's heights.
+  Also asked for: meanwhile the game's Edit Mode box (`gf.Selection`) is re-anchored to the game's frame by wider
+  offsets, round ours, out of combat, and given the game's own offsets back after (`TallFrames.SyncSelection`; your cast
+  bar's taller look the same, `CastBar.Tall.SyncSelection`).
+  Also asked for: our options inside the game's Edit Mode dialog for each frame we cover (`EditModePanel.lua`). A
+  `hooksecurefunc` on its `UpdateExtraButtons` (the only change to the dialog: the game's own wrapper on that method)
+  shows a child frame of ours, with no fields set on it, that the dialog's own layout takes in; the Party frame's
+  Raid-Style setting is read through its read-only `GetSettingValueBool`; the colours are in a flyout of ours beside
+  the dialog (`docs/findings/editor.md`).
+  The game's colour picker (`ColorPickerFrame`) is a shared dialog, driven only through its own API as addons do
+  (`SetupColorPickerAndShow`, `Hide`, `Raise`; `Editor.PickColor`): never its strata, fields or scripts.
 - **Forever assets:** game files by path often fail to load there. Use `SetColorTexture` for solid fills and
   the addon's own TGAs in `SmoothAnimatedBars/Media/` (made by `tools/make_media.py`), never `Interface\...`
   game paths. Icons and atlases' files by file ID.
 - **Settings:** every setting has a control in the editor (`Editor.lua`, `FRAMES` and `TABS`); the tests check it. Every
   setting is registered with the game (`Settings.RegisterAddOnSetting`, no rows) and changed through it
-  (`Core.SetSetting`), except a bar's own effects (`Core.SetEffect`). Never register initializers into the game's
+  (`Core.SetSetting`), except a bar's own effects (`Core.SetEffect`) and the player's own themes (account-wide in
+  `customThemes`, `Core.NewTheme`; they must be in `Themes.list` before any profile is cleaned). Never register initializers into the game's
   vertical layout lists: on Forever that taints the Social page. Details: `docs/findings/editor.md`.
 - **Lua's 200 locals:** `Bars.lua`'s main chunk is at the limit; one more file-level `local` fails to load in game
   ("main function has more than 200 local variables", seen). Put new functions and constants on a table (`Bars.X`).
@@ -55,7 +66,9 @@ is for players. This file holds the rules and the traps; the rest is in `docs/`:
 - **Commits:** stage the files you changed by name, never `git add -A`. Commit messages are plain and
   professional.
 - **Changelog:** add player-facing notes to `CHANGELOG.md` under the next version as features land
-  (`### New`, `### Fixed`, no internal changes).
+  (`### New`, `### Fixed`, no internal changes). Keep each note short and plain, a line or two, as 1.16.3's are (asked
+  for): what a player gets or what now works, no bold titles, no how it works. Never "Liquid in your ..." in anything
+  a player reads (asked for): name the thing itself.
 - **Releases:** follow `docs/RELEASE.md` step by step.
 
 ## Traps

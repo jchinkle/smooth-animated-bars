@@ -254,7 +254,11 @@ end)()""")
 gone = [m for m in missing.split(",") if m and not os.path.exists(os.path.join(media, m + ".tga"))]
 check(not gone, f"every texture the liquid uses is in Media/ {gone}")
 lua.execute("SlashCmdList.SMOOTHANIMATEDBARS('debug')")
-dbg = [m for m in chat(lua) if "value secret" in m and ("|r player " in m or "|r target " in m)]
+dbg = [m for m in chat(lua) if "value secret" in m and ("|r player " in m or "|r target " in m)
+       and "cast bar" not in m]
+cast_dbg = [m for m in chat(lua) if "|r player cast bar (PlayerCastingBarFrame" in m]
+check(len(cast_dbg) == 1 and "live yes" in cast_dbg[0] and "mask yes" in cast_dbg[0],
+      f"/sab debug reports the cast bar too ({cast_dbg})")
 check(len(dbg) == 4 and all("live yes" in m and "mask yes" in m and "error" not in m for m in dbg),
       f"/sab debug reports each bar ({len(dbg)} lines)")
 # /sab party: what the party frames show, without touching them. One member in a group, its unit kept secret.
@@ -400,12 +404,19 @@ OPTION_KEYS = ["playerHealth", "healthColor", "playerPower", "powerColor", "targ
                "totHealthColor", "totPower", "totPowerColor", "partyHealth", "partyHealthColor", "partyPower",
                "partyPowerColor", "raidHealth", "raidHealthColor", "raidPower", "raidPowerColor", "prdHealth",
                "prdHealthColor", "prdPower", "prdPowerColor", "plateHealth", "plateHealthColor", "plateFriendly",
-               "plateFriendlyColor", "plateTapped", "targetTapped", "plateDots", "plateKillIcon", "breath", "breathColor", "breathBubbles",
+               "plateFriendlyColor", "plateTapped", "targetTapped", "plateThreat", "targetThreat", "threatRole",
+               "threatSafeColor", "threatWarnColor", "threatDangerColor", "shieldColor", "healHolyColor",
+               "healNatureColor", "healBandageColor", "healFoodColor", "healDrinkColor", "healOthersColor",
+               "dotPhysicalColor", "dotHolyColor", "dotFireColor", "dotNatureColor", "dotFrostColor", "dotShadowColor",
+               "dotArcaneColor", "dotKillIconAnchor", "dotKillIconX", "dotKillIconY", "plateKillIconAnchor",
+               "plateKillIconX", "plateKillIconY", "plateDots", "plateKillIcon", "breath", "breathColor", "breathBubbles",
                "fatigue", "fatigueColor", "fatigueDrips", "waves", "swirl", "bubbles", "sparkles", "ambient",
                "lightning", "animationSpeed", "waveIntensity", "animationFps", "dots", "dotKillIcon", "heals", "shield", "weakenedSoul", "manaBuild", "rageFury", "externalBars", "externalColors",
                "playerHealthHeight", "playerPowerHeight", "targetHealthHeight", "targetPowerHeight",
                "focusHealthHeight", "focusPowerHeight", "petHealthHeight", "petPowerHeight", "totHealthHeight",
-               "totPowerHeight", "partyHealthHeight", "partyPowerHeight"]
+               "totPowerHeight", "partyHealthHeight", "partyPowerHeight",
+               "castBar", "targetCastBar", "focusCastBar", "castColor", "castChannelColor", "castInterruptedColor",
+               "castCraftColor", "castBarHeight"]
 keys = list(lua.eval("__ns.Editor.Keys()").values())
 check(sorted(keys) == sorted(OPTION_KEYS), f"the editor has a control for every setting ({sorted(set(keys) ^ set(OPTION_KEYS))})")
 check(not lua.eval("__sharedListTainted"), "nothing added to the game's shared settings list (Forever: Social blocked)")
@@ -441,7 +452,7 @@ labels = lua.eval("""(function()
     for key, t in pairs(__card(1).colour.tiles) do out[#out + 1] = t.name end
     return table.concat(out, '|')
 end)()""").split("|")
-check("Game Colour" in labels and "Class Color" in labels and "Item Quality" not in labels and len(labels) == 26
+check("Game Colour" in labels and "Class Color" in labels and "Item Quality" not in labels and len(labels) == 30
       and not lua.eval("__card(1).colour.follow"),
       f"Player's Health: a tile for the game colour and every theme, and nothing to follow ({len(labels)})")
 check(lua.eval("__card(1).drawer.shown and __card(1).colour.shown") and not lua.eval("__card(2).drawer.shown"),
@@ -1129,6 +1140,30 @@ hp.execute("__player.realm = 'Mockrealm'; __units.party3 = nil")
 check(any("party1: health on the way 830 (Renew 830)" in m for m in hp.eval("__ns.Heals.Debug(5)").values())
       and any("Heal marker (party health on party1)" in m for m in hp.eval("__ns.HealMarker.Debug()").values()),
       "/sab heals lists each member's heals and their markers")
+# Others' heals over time from ticks (OthersHots): the player's own heals land on members too, and are no other
+# player's ticks: a heal over time of theirs ticking, and their own 3 s casts landing, the events in either order.
+RUNS = "__ns.HealMarker.OthersHots.runs[UnitGUID('{}')]"
+hp.execute("__combat = true; __fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(55), 1)")
+run(hp, 3)
+hp.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(55), 1)")
+run(hp, 0.3)
+check(hp.eval("__for('party1')") > 0 and hp.eval(RUNS.format("party1")) is None and not hp.eval("__pm(1).hots.pool.shown"),
+      "the player's own Renew ticking on a member is not taken for another player's heal over time")
+for order, label in (("cast", "the cast's end first"), ("heal", "the heal first")):
+    for n in range(2):
+        if order == "cast":
+            hp.execute(f"__fire('UNIT_SPELLCAST_START', 'player', 'Cast-G{n}', 2061); "
+                       f"__fire('UNIT_SPELLCAST_STOP', 'player', 'Cast-G{n}', 2061); "
+                       "__fire('UNIT_COMBAT', 'party2', 'HEAL', '', __secret(220), 1)")
+        else:
+            hp.execute(f"__fire('UNIT_SPELLCAST_START', 'player', 'Cast-H{n}', 2061); "
+                       "__fire('UNIT_COMBAT', 'party2', 'HEAL', '', __secret(220), 1); "
+                       f"__fire('UNIT_SPELLCAST_STOP', 'player', 'Cast-H{n}', 2061)")
+        run(hp, 3)
+    check(hp.eval(RUNS.format("party2")) is None and not hp.eval("__pm(2).hots.pool.shown"),
+          f"the player's own heals cast a tick apart, landing on a member ({label}): no other player's heal over time")
+hp.execute("__combat = false")
+run(hp, 1)
 hp.execute("__settings.heals:SetValue(false)")
 run(hp, 0.3)
 check(not hp.eval("__pm(1).clip.shown") and hp.eval("__pbar(1).MyHealPredictionBar.Fill:GetAlpha()") == 1,
@@ -1684,12 +1719,643 @@ for which, frame, section in (("PET", "PetFrame", "pet"), ("FOCUS", "FocusFrame"
     check(got == section, f"from the {frame} menu the editor opens at {section} ({got})")
 check(not any("Error" in m for m in chat(um)), "no errors")
 
+print("== threat colours")
+# Asked for by a tank: health in a colour of their own for how a mob's threat stands with them.
+th = session()
+th.execute("""__target = { reaction = 2, threat = 3 }; __inGroup = true
+    __settings.targetHealthColor:SetValue('frost')
+    __fire('PLAYER_TARGET_CHANGED')""")
+run(th, 0.3)
+
+
+def threat_kind(lua, bar):
+    """What the front of the liquid on bar shows: one of the three default threat colours, frost, or other."""
+    r, g, b = lua.eval(f"__tint({bar})")
+    seen = (round(r, 2), round(g, 2), round(b, 2))
+    if b > 0.8 and g > 0.6:
+        return "frost", seen
+    if g > r + 0.2 and g > b + 0.2:
+        return "safe", seen
+    if r > g + 0.2 and g > b + 0.15:
+        return "warn", seen
+    if r > g + 0.3 and abs(g - b) < 0.1:
+        return "danger", seen
+    return "other", seen
+
+
+def threat_events(lua):
+    return lua.eval("""(function()
+        for _, f in ipairs(__frames) do if f.events.UNIT_THREAT_LIST_UPDATE then return true end end
+        return false
+    end)()""")
+
+
+TB = "TargetFrame.healthbar"
+kind, seen = threat_kind(th, TB)
+check(kind == "frost" and th.eval("__ns.Core.Get('targetThreat')") is False and not threat_events(th),
+      f"off by default: the target keeps the colour picked, and no threat events are listened to {seen}")
+th.execute("__settings.targetThreat:SetValue(true)")
+run(th, 0.2)
+kind, seen = threat_kind(th, TB)
+check(kind == "danger" and threat_events(th), f"Threat Colours on Your Target: a mob on you (3) is Danger to a damage "
+      f"dealer, over the colour picked, and the threat events are listened to {seen}")
+for status, want in ((0, "safe"), (1, "warn"), (2, "danger")):
+    th.execute(f"__target.threat = {status}; __fire('UNIT_THREAT_LIST_UPDATE', 'target')")
+    run(th, 0.1)
+    kind, seen = threat_kind(th, TB)
+    check(kind == want, f"not a tank, threat {status}: {want} at once on the mob's event {seen}")
+th.execute("__tankAura = true; __fire('UPDATE_SHAPESHIFT_FORM')")
+run(th, 0.1)
+for status, want in ((3, "safe"), (2, "warn"), (1, "danger"), (0, "danger")):
+    th.execute(f"__target.threat = {status}; __fire('UNIT_THREAT_SITUATION_UPDATE', 'player')")
+    run(th, 0.1)
+    kind, seen = threat_kind(th, TB)
+    check(kind == want, f"Auto in a tank's stance or form takes the tank's view, threat {status}: {want} {seen}")
+th.execute("__target.threat = nil; __target.fighting = true; __target.onMember = true; "
+           "__fire('UNIT_THREAT_LIST_UPDATE', 'target')")
+run(th, 0.1)
+kind, seen = threat_kind(th, TB)
+check(kind == "danger", f"a tank: a mob attacking the group without the tank on its threat list at all is Danger {seen}")
+th.execute("__target.controlled = true; __fire('UNIT_THREAT_LIST_UPDATE', 'target')")
+run(th, 0.1)
+kind, seen = threat_kind(th, TB)
+check(kind == "frost", f"but never an enemy player or pet on the group: there is no tank to lose it {seen}")
+th.execute("__target.controlled = nil; __target.onMember = nil; __fire('UNIT_THREAT_LIST_UPDATE', 'target')")
+run(th, 0.1)
+kind, seen = threat_kind(th, TB)
+check(kind == "frost", f"one not fighting the group, off the player's threat list: the colour picked {seen}")
+th.execute("__target.threat = 3; __settings.threatRole:SetValue('dps')")
+run(th, 0.1)
+kind, seen = threat_kind(th, TB)
+check(kind == "danger", f"DPS & Healer picked: a damage dealer's view in a tank's form too {seen}")
+th.execute("__settings.threatRole:SetValue('auto'); __tankAura = false; __role = 'TANK'; __fire('PLAYER_ROLES_ASSIGNED')")
+run(th, 0.1)
+kind, seen = threat_kind(th, TB)
+check(kind == "safe", f"Auto with the tank role in the group: a tank {seen}")
+th.execute("__inGroup = false; __fire('UNIT_THREAT_LIST_UPDATE', 'target')")
+run(th, 0.1)
+kind, seen = threat_kind(th, TB)
+check(kind == "frost", f"alone, as on the game's frames: no threat colours {seen}")
+th.execute("__inGroup = true; __threatSecret = true; __fire('UNIT_THREAT_LIST_UPDATE', 'target')")
+run(th, 0.1)
+kind, seen = threat_kind(th, TB)
+check(kind == "frost" and not any("Error in" in m for m in chat(th)),
+      f"a secret threat answer: the colour picked, without an error {seen}")
+th.execute("__threatSecret = false; __target.tapDenied = true; __fire('UNIT_FACTION', 'target')")
+run(th, 0.1)
+r, g, b = th.eval(f"__tint({TB})")
+check(abs(r - g) < 0.1 and abs(g - b) < 0.1, f"a mob another player tagged stays grey ({r:.2f}, {g:.2f}, {b:.2f})")
+th.execute("__target.tapDenied = nil; __fire('UNIT_FACTION', 'target'); __settings.threatSafeColor:SetValue('2040FF')")
+run(th, 0.1)
+r, g, b = th.eval(f"__tint({TB})")
+check(b > 0.8 and r < 0.5 and g < 0.6, f"a colour of the player's own: Safe in blue ({r:.2f}, {g:.2f}, {b:.2f})")
+th.execute("""__units.focus = { reaction = 2, threat = 0 }; __units.targettarget = { reaction = 2, threat = 0 }
+    __fire('PLAYER_FOCUS_CHANGED'); __fire('UNIT_TARGET', 'target')""")
+run(th, 0.1)
+check(threat_kind(th, "FocusFrame.healthbar")[0] == "danger" and threat_kind(th, "TargetFrameToT.HealthBar")[0] == "danger",
+      "the focus and the target of target too")
+th.execute("__target.threat = 2; __fire('UNIT_THREAT_SITUATION_UPDATE', 'player')")
+run(th, 0.1)
+check(threat_kind(th, "PlayerFrame.healthbar")[0] != "warn" and threat_kind(th, "TargetFrame.manabar")[0] != "warn"
+      and threat_kind(th, TB)[0] == "warn", "never the player's own bars or a mob's power")
+
+# Nameplates.
+th.execute("""__settings.plateHealth:SetValue(true); __settings.plateHealthColor:SetValue('frost')
+    __showPlate('nameplate1', { reaction = 2 }); __units.nameplate1.threat = 3""")
+run(th, 0.7)
+PB = "__plates['nameplate1'].UnitFrame.HealthBarsContainer.healthBar"
+check(threat_kind(th, PB)[0] == "frost", "Threat Colours on Nameplates is apart from the target's: off, the plate keeps frost")
+th.execute("__settings.plateThreat:SetValue(true)")
+run(th, 0.7)
+r, g, b = th.eval(f"__tint({PB})")
+check(b > r + 0.3 and b > g + 0.3 and b < 0.75, f"on: a tank's safe mob in the Safe blue, as deep as the plate's own colours "
+      f"({r:.2f}, {g:.2f}, {b:.2f})")
+th.execute("__units.nameplate1.threat = 1; __fire('UNIT_THREAT_LIST_UPDATE', 'nameplate1')")
+run(th, 0.05)
+r, g, b = th.eval(f"__tint({PB})")
+check(r > g + 0.2 and abs(g - b) < 0.1, f"lost: Danger on the mob's next update, not half a second on "
+      f"({r:.2f}, {g:.2f}, {b:.2f})")
+th.execute("__settings.plateThreat:SetValue(false); __settings.targetThreat:SetValue(false)")
+run(th, 0.7)
+check(threat_kind(th, PB)[0] == "frost" and threat_kind(th, TB)[0] == "frost" and not threat_events(th),
+      "both off: the colours picked come back, and the threat events are no longer listened to")
+check(not any("Error in" in m for m in chat(th)), "no errors")
+
+print("== threat colours in the editor")
+te = session()
+te.execute("function __click(b) b.scripts.OnClick(b) end; __ns.Editor.Open('combat')")
+CP = "__ns.Editor.State().ui.pages.combat"
+check(te.eval(f"{CP}.sub") == "markers" and not te.eval(f"{CP}.rows.plateThreat.shown")
+      and te.eval(f"{CP}.subBar.chips.markers.picked") is True and not te.eval("__ns.Bars.threat.demo"),
+      "Combat opens at its Markers sub-tab, threat out of sight")
+te.execute(f"__click({CP}.subBar.chips.threat)")
+check(te.eval(f"{CP}.sub") == "threat" and te.eval(f"{CP}.subBar.chips.threat.picked") is True
+      and not te.eval(f"{CP}.rows.manaBuild.shown") and not te.eval(f"{CP}.markers[1].shown"),
+      "the Threat sub-tab shows only threat")
+check(te.eval(f"{CP}.rows.plateThreat.shown") and te.eval(f"{CP}.rows.targetThreat.shown")
+      and not te.eval(f"{CP}.choices.threatRole.shown") and not te.eval(f"{CP}.colors.threatSafeColor.shown"),
+      "both switches, the role and colours hidden while both are off")
+te.execute(f"__click({CP}.rows.plateThreat.check)")
+check(te.eval("__ns.Core.Get('plateThreat')") is True and te.eval(f"{CP}.choices.threatRole.shown")
+      and all(te.eval(f"{CP}.colors.{k}.shown") for k in ("threatSafeColor", "threatWarnColor", "threatDangerColor")),
+      "one on: the role and the three colours show")
+check(te.eval(f"{CP}.choices.threatRole.chips.auto.picked") is True, "Auto picked by default")
+te.execute(f"__click({CP}.choices.threatRole.chips.tank)")
+check(te.eval("__ns.Core.Get('threatRole')") == "tank" and te.eval(f"{CP}.choices.threatRole.chips.tank.picked") is True,
+      "a chip picks the role")
+te.execute(f"__click({CP}.colors.threatDangerColor.swatch)")
+check(te.eval("ColorPickerFrame.shown") and te.eval("ColorPickerFrame.raised") == 1
+      and te.eval("ColorPickerFrame.strata") is None,
+      "a swatch opens the game's colour picker, raised over the editor, its strata left as the game's")
+te.execute("__pickColor(0.5, 0, 1)")
+check(te.eval("__ns.Core.Get('threatDangerColor')") == "8000FF", "the colour is set as it is dragged")
+r, g, b, _ = te.eval(f"unpack({CP}.colors.threatDangerColor.swatch.fill.color)")
+check(abs(r - 0.5) < 0.01 and g == 0 and b == 1, "and the swatch shows it")
+te.execute("__cancelColor()")
+check(te.eval("__ns.Core.Get('threatDangerColor')") == "F21A1A", "Cancel puts back the colour it opened with")
+te.execute(f"__click({CP}.colors.threatDangerColor.swatch); __pickColor(0, 0, 1); __clickOutsidePicker()")
+check(te.eval("__ns.Core.Get('threatDangerColor')") == "F21A1A" and not te.eval("ColorPickerFrame.shown"),
+      "so does a click outside it, as in the client")
+te.execute("__settings.plateHealth:SetValue(true); __settings.targetThreat:SetValue(true)")
+run(te, 0.3)
+EP = "__ns.Editor.State().ui.examples.plates.plates"
+ET = "__ns.Editor.State().ui.examples.frames.target.health"
+kinds = [threat_kind(te, f"{EP}[{i}]")[0] for i in (1, 2, 3)]
+check(kinds == ["safe", "warn", "danger"] and threat_kind(te, ET)[0] == "safe",
+      f"on the Threat sub-tab the example nameplates show the three colours, the example target Safe ({kinds})")
+te.execute(f"__click({CP}.subBar.chips.mana)")
+check(not te.eval("__ns.Bars.threat.demo") and te.eval(f"{CP}.rows.manaBuild.shown") and te.eval(f"{CP}.rows.rageFury.shown"),
+      "the Mana & Rage sub-tab: its switches, and the threat demo ends")
+te.execute("__ns.Editor.Show('threat')")
+check(te.eval(f"{CP}.sub") == "threat" and te.eval("__ns.Bars.threat.demo"), "the editor can open at the Threat sub-tab")
+te.execute("""__settings.plateHealthColor:SetValue('frost'); __settings.targetHealthColor:SetValue('void')
+    __ns.Editor.Open('target')""")
+run(te, 0.1)
+kinds = [threat_kind(te, f"{EP}[{i}]")[0] for i in (1, 2, 3)]
+check(kinds == ["frost"] * 3 and threat_kind(te, ET)[0] == "other",
+      f"elsewhere the examples show the colours picked ({kinds})")
+te.execute("__ns.Editor.State().ui.pages.target.cards[1].colour.tiles.frost.scripts.OnEnter()")
+run(te, 0.1)
+check(threat_kind(te, ET)[0] == "frost", "a tile tried on the target's health still reaches its example with threat on")
+te.execute("__ns.Editor.State().ui.pages.target.cards[1].colour.tiles.frost.scripts.OnLeave(); SmoothAnimatedBarsEditor:Hide()")
+check(te.eval("__ns.Bars.threat.demo") is False, "closing the editor ends the demo")
+check(not any("Error in" in m for m in chat(te)), "no errors")
+
+bad = session("{ setupDone = true, global = { threatRole = 'healer', threatSafeColor = 'green', threatWarnColor = 7 } }")
+check(bad.eval("__ns.Core.Get('threatRole')") == "auto" and bad.eval("__ns.Core.Get('threatSafeColor')") == "33D946"
+      and bad.eval("__ns.Core.Get('threatWarnColor')") == "FF9A1A",
+      "a saved role or colour this version does not know goes back to the default")
+
+print("== your own themes")
+# Asked for: themes of the player's own, saved and usable on every bar. Account-wide, as the profiles' colour settings
+# name them.
+SAVED_THEMES = """{ setupDone = true,
+    customThemes = { next = 3, list = {
+        { key = 'user:2', name = '  Tank|cffff0000 Blue ', base = 'fire',
+          colors = { fillA = '000044', fillB = '2040FF', glow = '80C0FF', swirlA = '4080FF' } },
+        { key = 'nonsense', name = 'Dropped', base = 'fire', colors = {} },
+        { key = 'user:1', name = 'Mended', base = 'class', colors = { fillA = 'zz', fillB = '00FF00', glow = '00FF00',
+          swirlA = '00FF00' } },
+    } },
+    global = { healthColor = 'user:2', targetHealthColor = 'user:9', partyHealthColor = 'user:2' },
+    profiles = { ['Alt - Mockrealm'] = { healthColor = 'user:2', powerColor = 'user:1' } },
+    ownSettings = { ['Alt - Mockrealm'] = true },
+}"""
+ct = session(SAVED_THEMES)
+ct.execute("function __click(b) b.scripts.OnClick(b) end")
+run(ct, 0.5)
+check(ct.eval("__ns.Core.Get('healthColor')") == "user:2" and ct.eval("__ns.Core.Get('partyHealthColor')") == "user:2",
+      "a theme of the player's picked is still picked after login: the themes are known before the settings are cleaned")
+check(ct.eval("__ns.Core.Get('targetHealthColor')") == "same", "a picked theme that is gone goes back to the default")
+names = [t["name"] for t in ct.eval("__ns.Core.Themes()").values()]
+check(names == ["Tankcffff0000 Blue", "Mended"],
+      f"saved themes checked: one without a proper key dropped, names without escape codes and trimmed ({names})")
+mended = ct.eval("__ns.Core.Theme('user:1')")
+check(mended.base == "luxthos" and len(mended.colors.fillA) == 6,
+      "a base that works its own colours out (Class Color) or a broken colour is mended")
+r, g, b = ct.eval("__tint(PlayerFrame.healthbar)")
+# By hue: Fire's look flickers the whole liquid's brightness (a review found this failing at a dim moment).
+check(b > 2 * g and b > 4 * r, f"the player's health in it: blue ({r:.2f}, {g:.2f}, {b:.2f})")
+TH = "__ns.Themes.list['user:2']"
+check(ct.eval(f"{TH}.swirl.texture") == "Flames" and ct.eval(f"{TH}.physics.stiffness") == 150,
+      "it moves like its base, Fire: its swirl and physics")
+amb = [ct.eval(f"{TH}.ambient[{i}].to[3]") for i in (1, 2)]
+hot = ct.eval(f"{TH}.shade.hotColor")
+check(all(v > 0.9 for v in amb) and hot[3] > hot[1],
+      f"but none of Fire's own hues is left: its sparks and hot light are in the theme's colours ({amb})")
+bases = list(ct.eval("__ns.Themes.Bases()").values())
+check("class" not in bases and "faction" not in bases and "prismatic" not in bases and "fire" in bases,
+      "a theme can take its look from any theme whose colours are its own, not Class Color, Faction or Prismatic")
+check("user:2" not in ct.eval("SmoothAnimatedBars.GetThemes()").values(),
+      "other addons are offered the built-in themes (their bars can follow the settings for the player's)")
+
+# The editor.
+ct.execute("__ns.Editor.Open('player')")
+PC = "__ns.Editor.State().ui.pages.player.cards[1].colour"
+check(ct.eval(f"{PC}.tiles['user:2'] ~= nil") and ct.eval(f"{PC}.tiles['user:1'] ~= nil")
+      and ct.eval(f"{PC}.tiles['user:2'].name") == "Tankcffff0000 Blue" and ct.eval(f"{PC}.add.shown"),
+      "a bar's colours list the player's themes under Yours, with a tile to make one")
+check(ct.eval(f"{PC}.tiles['user:2'].edges[1].color[1]") == 1, "the one picked is outlined")
+ct.execute(f"__click({PC}.add)")
+key = ct.eval("__ns.Editor.State().ui.pages.themes.themes.picked")
+check(ct.eval("__ns.Editor.State().section") == "themes" and key == "user:3"
+      and ct.eval(f"__ns.Core.Theme('{key}').name") == "Tankcffff0000 Blue Copy"[:24]
+      and ct.eval(f"__ns.Core.Theme('{key}').base") == "fire",
+      f"+ copies what the bar shows (one of the player's) into a new theme, its name a copy's within the limit, and "
+      f"opens it on the Themes tab ({key})")
+check(not ct.eval("__ns.Editor.State().ui.defaults.shown"), "the Themes tab has no Defaults")
+check("patreon.com/Hotdoghands" in ct.eval("__ns.Editor.State().ui.credit.label.text")
+      and ct.eval("__ns.Editor.State().ui.credit.shown") is not False
+      and ct.eval("__ns.Editor.State().ui.credit.points.RIGHT.rel == __ns.Editor.State().ui.defaults"),
+      "the credit and the Patreon in the bottom bar, beside the buttons, on every tab")
+TP = "__ns.Editor.State().ui.pages.themes.themes"
+check(ct.eval(f"{TP}.chips[3].picked") is True and ct.eval(f"{TP}.chips[3].text.text") == "Tankcffff0000 Blue Copy"[:24],
+      "a chip for each theme, the new one picked")
+ct.execute(f"__settings.healthColor:SetValue('{key}')")
+ct.execute(f"__click({TP}.edit.colors.fillB.swatch); __pickColor(1, 0, 0)")
+check(ct.eval(f"__ns.Core.Theme('{key}').colors.fillB") == "FF0000", "a colour picked for it is kept")
+run(ct, 0.2)
+r, g, b = ct.eval("__tint(PlayerFrame.healthbar)")
+# Red, whatever the swirl (it moved red between 0.77 and 0.99 from run to run).
+check(r > 0.6 and r > 4 * max(g, b), f"and every bar showing it follows at once ({r:.2f}, {g:.2f}, {b:.2f})")
+r, g, b = ct.eval(f"__tint({TP}.edit.bar)")
+check(r > 0.8 and g < 0.5 and b < 0.5, f"so does the bar of its liquid on the tab ({r:.2f}, {g:.2f}, {b:.2f})")
+# Only the bars showing it take it again: the others keep their particles in flight (a review found every bar's
+# dropped with each drag).
+ct.execute("""__themed = {}
+    for _, bar in ipairs({ PlayerFrame.healthbar, PlayerFrame.manabar }) do
+        local liquid = __ns.Bars.Liquid(bar)
+        local set = liquid.SetTheme
+        liquid.SetTheme = function(self, t) __themed[bar] = (__themed[bar] or 0) + 1; return set(self, t) end
+    end""")
+ct.execute("__pickColor(1, 0.2, 0)")
+check(ct.eval("__themed[PlayerFrame.healthbar]") == 1 and ct.eval("__themed[PlayerFrame.manabar]") is None,
+      "a drag re-themes the health showing the theme, not the power on another")
+ct.execute("__pickColor(1, 0, 0)")
+ct.execute("__ns.Editor.Show('player')")
+grad = ct.eval(f"{PC}.tiles['{key}'].swatch.grad[2]")
+check(grad[1] > 0.9 and grad[2] < 0.1 and ct.eval(f"{PC}.tiles['{key}'].edges[1].color[1]") == 1,
+      "a drawer built before the theme was made has its tile, painted as it is now")
+before = ct.eval("#__regions")
+ct.execute(f"__ns.Editor.Show('themes'); __click({TP}.edit.colors.glow.swatch); __pickColor(0, 1, 0); "
+           "__pickColor(0, 0, 1); __ns.Editor.Show('player')")
+check(ct.eval("#__regions") - before == 0, "repainting a tile makes no new textures (the editor keeps every frame it makes)")
+ct.execute("__ns.Editor.Show('themes')")
+NB = f"{TP}.edit.name"
+ct.execute(f"__type({NB}, 'Main |cffTank'); __key({NB}, 'ENTER')")
+check(ct.eval(f"__ns.Core.Theme('{key}').name") == "Main cffTank" and not ct.eval(f"{NB}:HasFocus()"),
+      "Enter keeps a new name, without escape codes")
+LONG_NAME = "Écarlate éclaté à l’été bleu nuit"
+ct.globals().__longName = LONG_NAME
+ct.execute(f"__ns.Core.SetTheme('{key}', 'name', __longName)")
+kept = ct.eval(f"__ns.Core.Theme('{key}').name")
+check(kept == LONG_NAME[:24].rstrip(), f"a name of accented letters is cut after 24 letters, never inside one ({kept!r})")
+ct.execute(f"__type({NB}, __longName)")
+check(ct.eval(f"{NB}:GetText()") == LONG_NAME[:24], "as the name box keeps it")
+ct.execute(f"__key({NB}, 'ESCAPE')")
+ct.execute(f"__type({NB}, 'Main |cffTank'); __key({NB}, 'ENTER')")
+ct.execute(f"__type({NB}, '   '); __key({NB}, 'ENTER')")
+check(ct.eval(f"__ns.Core.Theme('{key}').name") == "Main cffTank" and ct.eval(f"{NB}:GetText()") == "Main cffTank",
+      "an empty name is not kept: the box shows the name again")
+ct.execute(f"__type({NB}, 'Not this'); __key({NB}, 'ESCAPE')")
+check(ct.eval(f"__ns.Core.Theme('{key}').name") == "Main cffTank" and ct.eval("SmoothAnimatedBarsEditor.shown"),
+      "Escape leaves the box as it was, and the editor open")
+check(ct.eval(f"{NB}.highlight[1]") == 0 and ct.eval(f"{NB}.highlight[2]") == 0,
+      "leaving the box clears its highlight, as the template's own handler would")
+ct.execute(f"__renamed = 0; local set = __ns.Themes.SetCustom; __ns.Themes.SetCustom = function(...) __renamed = __renamed + 1 "
+           f"return set(...) end; __type({NB}, 'Main cffTank'); __key({NB}, 'ENTER'); __ns.Themes.SetCustom = set")
+check(ct.eval("__renamed") == 0, "an unchanged name is not saved again")
+ct.execute(f"__click({TP}.edit.colors.fillA.swatch)")
+check(ct.eval(f"__ns.Core.Theme('{key}').colors.fillB") == "FF0000" and ct.eval("ColorPickerFrame.shown"),
+      "opening the picker (which hands back its colour at once, as the client's does) changes nothing")
+ct.execute("__cancelColor()")
+check(ct.eval(f"{TP}.edit.base.text.text") == "Fire", "Looks Like shows its base")
+ct.execute(f"__click({TP}.edit.next)")
+check(ct.eval(f"__ns.Core.Theme('{key}').base") == "frost" and ct.eval(f"{TP}.edit.base.text.text") == "Frost"
+      and ct.eval(f"__ns.Core.Theme('{key}').colors.fillB") == "FF0000",
+      "> takes the next theme's look, keeping the colours")
+# The name box and the colour picker act on the theme picked when they fire: picking another first keeps what was typed
+# for the one it was typed for, and closes the picker.
+ct.execute(f"__type({NB}, 'Typed For Three'); __click({TP}.edit.colors.fillA.swatch); __click({TP}.chips[1])")
+check(ct.eval(f"__ns.Core.Theme('{key}').name") == "Typed For Three"
+      and ct.eval("__ns.Core.Theme('user:2').name") == "Tankcffff0000 Blue" and not ct.eval(f"{NB}:HasFocus()")
+      and ct.eval(f"{NB}:GetText()") == "Tankcffff0000 Blue",
+      "a name being typed when another theme is picked goes to the theme it was typed for")
+check(not ct.eval("ColorPickerFrame.shown") and ct.eval("__ns.Core.Theme('user:2').colors.fillA") == "000044",
+      "and a colour picker open for it closes, so it never recolours the one picked after")
+# Delete: the setting in use and another character's go back to their defaults.
+check(ct.eval(f"{TP}.picked") == "user:2", "a chip picks the theme to change")
+ct.execute(f"__click({TP}.edit.delete)")
+check(ct.eval("__ns.Core.Theme('user:2')") is not None and ct.eval(f"{TP}.edit.delete.text") == "Click Again",
+      "Delete asks for a second click")
+ct.execute("__ns.Editor.Show('player'); __ns.Editor.Show('themes')")
+check(ct.eval(f"{TP}.edit.delete.text") == "Delete", "going elsewhere and back asks for both clicks again")
+ct.execute(f"__click({TP}.edit.delete)")
+ct.execute(f"__click({TP}.edit.delete)")
+check(ct.eval("__ns.Core.Theme('user:2')") is None and ct.eval("__ns.Themes.list['user:2']") is None,
+      "and then deletes it")
+check(ct.eval("__ns.Core.Get('partyHealthColor')") == "same"
+      and ct.eval("SmoothAnimatedBarsDB.profiles['Alt - Mockrealm'].healthColor") == "game"
+      and ct.eval("SmoothAnimatedBarsDB.profiles['Alt - Mockrealm'].powerColor") == "user:1"
+      and ct.eval("__settings.partyHealthColor:GetValue()") == "same",
+      "every setting that picked it, in every profile, goes back to its default, through the registered settings")
+ct.execute("__ns.Editor.Show('player')")
+check(ct.eval(f"{PC}.tiles['user:2']") is None and ct.eval(f"{PC}.pool[2].shown") is True
+      and ct.eval(f"{PC}.pool[3].shown") is False, "its tile goes from the drawers")
+ct.globals().__longName = LONG_NAME
+ct.execute("local k = __ns.Core.NewTheme('void'); __ns.Core.SetTheme(k, 'name', __longName); __copyOf = k")
+copy = ct.eval("__ns.Core.Theme(__ns.Core.NewTheme(__copyOf)).name")
+check(copy.endswith(" Copy") and len(copy) <= 24, f"a long name's copy keeps ' Copy' ({copy!r})")
+ct.execute("__ns.Core.DeleteTheme(__copyOf)")
+names = [t["name"] for t in ct.eval("__ns.Core.Themes()").values()]
+fresh = ct.eval("__ns.Core.Theme(__ns.Core.NewTheme('fire')).name")
+check(fresh not in names, f"a new theme's number is one no theme has ({fresh!r}, {names})")
+newer = ct.eval("__ns.Core.NewTheme('void')")
+check(newer == "user:7", f"a key is never used twice, so no profile not yet cleaned finds another theme in its place ({newer})")
+check(ct.eval("SmoothAnimatedBarsDB.customThemes.next") == 8 and ct.eval("#SmoothAnimatedBarsDB.customThemes.list") == 5,
+      "kept in the saved settings account-wide")
+ct.execute("__ns.Core.SetUseGlobal(false)")
+check(ct.eval("__ns.Core.Theme('user:7')") is not None, "a character with its own settings has the same themes")
+check(not any("Error in" in m for m in chat(ct)), "no errors")
+
+print("== marker colours")
+# Asked for: the markers' liquids (heals, bandages, food and drink, other players' heals, DoTs by school) in a theme
+# of the player's choosing, their own included, and the shield in a colour of theirs.
+mc = session("""{ setupDone = true, dots = true,
+    customThemes = { next = 2, list = { { key = 'user:1', name = 'Mine', base = 'luxthos',
+        colors = { fillA = '400000', fillB = 'FF2020', glow = 'FF8080', swirlA = 'FF4040' } } } } }""")
+mc.execute("function __click(b) b.scripts.OnClick(b) end; __ns.Editor.Open('combat')")
+CMB = "__ns.Editor.State().ui.pages.combat"
+MK = f"{CMB}.markers"
+check(mc.eval(f"#{MK}") == 3 and [mc.eval(f"{MK}[{i}].marker.label") for i in (1, 2, 3)]
+      == ["DoT Marker", "Heal Marker", "Shield"] and mc.eval(f"{MK}[1].drawer.shown")
+      and not mc.eval(f"{MK}[2].drawer.shown") and mc.eval(f"{CMB}.rows.weakenedSoul.shown"),
+      "Markers: a card each for the DoT Marker, Heal Marker and Shield, the first open, Weakened Soul under them")
+check(mc.eval(f"{MK}[1].slots[1].pane") is None, "a colour's tiles are made the first time it opens, not before")
+check(mc.eval(f"{MK}[2].summary.text") == "Their own colours" and mc.eval(f"{MK}[3].summary.text") == "Its own gold"
+      and mc.eval(f"#{MK}[1].slots") == 7 and mc.eval(f"#{MK}[2].slots") == 6 and mc.eval(f"{MK}[1].opts.dotKillIcon.shown"),
+      "each says what it shows; the DoTs' card lists seven schools and the Kill Icon, the heals' six kinds")
+c = mc.eval(f"{MK}[2].strip[4].color")
+food = mc.eval("__ns.HealMarker.DefaultTheme('honey').fillB")
+check(abs(c[1] - food[1]) < 1e-6 and abs(c[2] - food[2]) < 1e-6, "its strip shows each colour, Food's honey fourth")
+# The kill icon's place (asked for): on the portrait, or a point of the target frame, and how far off it.
+KW = "(__ns.Marker.State()).window"
+EW = "__ns.Editor.State().ui.examples.frames.marker.window"
+TB = f"{MK}[1].places[1]"
+pt = mc.eval(f"{KW}.points.CENTER")
+check(pt is not None and mc.eval(f"{KW}.points.CENTER.rel == TargetFrame.TargetFrameContainer.Portrait")
+      and pt.relPoint == "CENTER" and pt.x == 0 and pt.y == 0 and mc.eval(f"{TB}.anchors[10].anchor") == "PORTRAIT"
+      and mc.eval(f"{TB}.anchors[10].edges[1].color[1]") == 1 and mc.eval(f"{TB}.anchorName.text") == "On the Portrait",
+      "the kill icon on the target's portrait to start with, as before: On Portrait picked on the DoT card")
+check(not mc.eval(f"{MK}[1].places[2].shown") and not mc.eval(f"{MK}[1].stack[2].shown"),
+      "the nameplate icon's box and its Kill Icon switch hidden while nameplate DoTs are off")
+mc.execute(f"__click({TB}.anchors[3])")
+pt = mc.eval(f"{KW}.points.TOPRIGHT")
+check(mc.eval("__ns.Core.Get('dotKillIconAnchor')") == "TOPRIGHT" and pt is not None and pt.relPoint == "TOPRIGHT"
+      and mc.eval(f"{KW}.points.TOPRIGHT.rel == TargetFrame") and mc.eval(f"{KW}.points.CENTER") is None
+      and mc.eval(f"{TB}.anchorName.text") == "Frame's Top Right",
+      "Top Right in the grid: the icon's top right corner on the target frame's, moved at once")
+mc.execute(f"{TB}.offsets[1].Set(12); {TB}.offsets[2].Set(-250)")
+pt = mc.eval(f"{KW}.points.TOPRIGHT")
+check(pt.x == 12 and pt.y == -100 and mc.eval("__ns.Core.Get('dotKillIconY')") == -100,
+      "the sliders move it across and up or down, held to 100 px each way")
+ept = mc.eval(f"{EW}.points.TOPRIGHT")
+check(ept is not None and ept.x == 12 and ept.y == -100
+      and mc.eval(f"{EW}.points.TOPRIGHT.rel == __ns.Editor.State().ui.examples.frames.target"),
+      "the editor's example target shows it there too")
+# Moving it shows it whole on the examples for 10 s after the last change (asked for), whatever their DoTs are doing.
+ES = "__ns.Editor.State().ui.examples.frames.marker"
+check(mc.eval(f"{ES}.showcase.shown") and mc.eval(f"{ES}.showing") and not mc.eval(f"{EW}.shown")
+      and mc.eval(f"{ES}.showcase.points.TOPRIGHT.y") == -100 and mc.eval(f"{ES}.showcase:GetFrameLevel() > {EW}:GetFrameLevel()"),
+      "a change shows the icon whole on the example target, where it now goes, in place of its own")
+run(mc, 6)
+mc.execute(f"{TB}.offsets[1].Set(14)")
+run(mc, 6)
+check(mc.eval(f"{ES}.showcase.shown") and mc.eval(f"{ES}.showcase.points.TOPRIGHT.x") == 14,
+      "another change within the 10 s keeps it showing 10 s from then")
+run(mc, 4.5)
+check(not mc.eval(f"{ES}.showcase.shown") and not mc.eval(f"{ES}.showing"), "and then it goes")
+check(mc.eval("(__ns.Marker.State()).showcase") is None, "never on the real target frame")
+mc.execute(f"{TB}.offsets[1].Set(13)")
+check(mc.eval(f"{ES}.showcase.shown"), "(shown again by a change)")
+mc.execute(f"__click({MK}[1].opts.dotKillIcon)")
+check(not mc.eval(f"{ES}.showcase.shown") and not mc.eval(f"{ES}.showing"),
+      "the Kill Icon turned off takes it away at once, not after 10 s")
+mc.execute(f"__click({MK}[1].opts.dotKillIcon)")
+check(mc.eval(f"{ES}.showcase.shown"), "turned on, it shows again")
+mc.execute("__settings.dots:SetValue(false)")
+check(not mc.eval(f"{ES}.showcase.shown"), "and the DoT Marker turned off takes it away too")
+mc.execute("__settings.dots:SetValue(true); __ns.Editor.Show('combat'); __ns.Editor.State().ui.pages.combat.openMarker = "
+           f"{MK}[1].marker; __ns.Editor.Refresh()")
+mc.execute(f"{TB}.offsets[1].Set(12)")
+on_h = mc.eval(f"{MK}[1].Height()")
+on_top = mc.eval(f"{MK}[1].rest.points.TOPLEFT.y")
+mc.execute(f"__click({MK}[1].opts.dotKillIcon)")
+check(mc.eval("__ns.Core.Get('dotKillIcon')") is False and not mc.eval(f"{TB}.shown")
+      and mc.eval(f"{MK}[1].rest.points.TOPLEFT.y") == on_top + mc.eval(f"{TB}.height")
+      and mc.eval(f"{MK}[1].Height()") == on_h - mc.eval(f"{TB}.height"),
+      "hidden while the Kill Icon is off, the colours moving up into its room")
+mc.execute(f"__click({MK}[1].opts.dotKillIcon)")
+check(mc.eval(f"{TB}.shown") and mc.eval(f"{MK}[1].rest.points.TOPLEFT.y") == on_top,
+      "and back when it is on")
+# The nameplates' kill icon: beside the plate's bar, outside it.
+PW = "__ns.Editor.State().ui.examples.plates.marker.window"
+mc.execute("__settings.plateHealth:SetValue(true); __settings.plateDots:SetValue(true); __ns.Editor.Refresh()")
+PB = f"{MK}[1].places[2]"
+pt = mc.eval(f"{PW}.points.RIGHT")
+check(mc.eval(f"{PB}.shown") and mc.eval(f"{MK}[1].stack[2].shown") and pt is not None and pt.relPoint == "LEFT"
+      and pt.x == -7 and pt.y == 0 and mc.eval(f"{PB}.anchorName.text") == "Left of the Bar",
+      "with nameplate DoTs on: its switch and box show; the icon left of the bar, 7 px clear, as before")
+mc.execute(f"__click({PB}.anchors[2]); {PB}.offsets[1].Set(5)")
+PS = "__ns.Editor.State().ui.examples.plates.marker.showcase"
+check(mc.eval(f"{PS}.shown") and mc.eval(f"{PS}.points.BOTTOM.y") == 7,
+      "moving the nameplates' icon shows it on the example plate")
+pt = mc.eval(f"{PW}.points.BOTTOM")
+check(mc.eval("__ns.Core.Get('plateKillIconAnchor')") == "TOP" and pt is not None and pt.relPoint == "TOP"
+      and pt.x == 5 and pt.y == 7 and mc.eval(f"{PW}.points.RIGHT") is None
+      and mc.eval(f"{PB}.anchorName.text") == "Above",
+      "Above: the icon on top of the bar, 7 px clear, moved 5 across; the target's stays where it was")
+mc.execute(f"__click({MK}[1].opts.plateKillIcon)")
+check(not mc.eval(f"{PB}.shown") and mc.eval(f"{MK}[1].stack[2].shown"), "its box hides with its Kill Icon off")
+mc.execute(f"__click({MK}[1].opts.plateKillIcon); __settings.plateDots:SetValue(false); __ns.Editor.Refresh()")
+mc.execute(f"__click({MK}[2].header)")
+check(mc.eval(f"{MK}[2].drawer.shown") and not mc.eval(f"{MK}[1].drawer.shown"), "one card open at a time")
+mc.execute(f"__click({MK}[2].check)")
+check(mc.eval("__ns.Core.Get('heals')") is False and mc.eval(f"{MK}[2].summary.text") == "Off"
+      and not mc.eval(f"{MK}[2].drawer.shown"), "its box switches the marker, and an off one does not open")
+mc.execute(f"__click({MK}[2].check)")
+HB = f"{MK}[2].slots[1]"
+check(mc.eval(f"{HB}.pane") is None, "no colour's tiles show (or exist) until one is picked")
+mc.execute(f"__click({HB})")
+HC = f"{HB}.pane"
+check(mc.eval(f"{HC}.shown") and mc.eval(f"{MK}[2].pickTitle.text") == "Holy Heals"
+      and mc.eval(f"{HB}.edges[1].color[1]") == 1, "clicking Holy opens its tiles under the list, titled, outlined")
+check(mc.eval(f"{HC}.tiles.default ~= nil") and mc.eval(f"{HC}.tiles.game") is None
+      and mc.eval(f"{HC}.tiles['user:1'] ~= nil") and mc.eval(f"{HC}.tiles.default.edges[1].color[1]") == 1,
+      "its tiles: its own look where a bar has Game Colour, every theme and the player's, its own look picked")
+holy = mc.eval(f"{HC}.tiles.default.swatch.grad[2]")
+check(abs(holy[1] - mc.eval("__ns.HealMarker.DefaultTheme('holy').fillB[1]")) < 0.01,
+      "the own-look tile is painted as the look")
+mc.execute(f"__click({MK}[2].slots[4])")
+check(not mc.eval(f"{HC}.shown") and mc.eval(f"{MK}[2].slots[4].pane.shown") and mc.eval(f"{MK}[2].pickTitle.text") == "Food",
+      "another colour's tiles replace them")
+# + on a colour on its own look starts from that look (a review found Amethyst's).
+mc.execute(f"__click({MK}[2].slots[4].pane.add)")
+made = mc.eval("__ns.Editor.State().ui.pages.themes.themes.picked")
+food = mc.eval("__ns.Core.Theme('" + made + "')")
+own_food = mc.eval("__ns.HealMarker.DefaultTheme('honey')")
+check(food.base == "honey" and food.colors.fillB == "%02X%02X%02X" % tuple(round(v * 255) for v in
+      (own_food.fillB[1], own_food.fillB[2], own_food.fillB[3])),
+      f"+ on Food's own look: a theme in Food's colours on Honey's look ({food.base}, {food.colors.fillB})")
+mc.execute(f"__ns.Core.DeleteTheme('{made}'); __ns.Editor.Show('combat')")
+mc.execute(f"__click({MK}[2].slots[4]); __click({HB})")
+# A trial straight from a bar's colour to a marker's: the bar's is let go (a review found it left showing).
+mc.execute("__ns.Core.Try('healthColor', 'fire'); __ns.Core.Try('dotFireColor', 'frost')")
+r, g, b = mc.eval("__tint(PlayerFrame.healthbar)")
+check(not (r > 0.6 and r > g + 0.3 and b < 0.3), f"a bar's trial goes when a marker's follows it ({r:.2f}, {g:.2f}, {b:.2f})")
+mc.execute("__ns.Core.Try(nil)")
+
+# The heal scene's Renew on the player's example.
+mc.execute("__click(__ns.Editor.State().ui.scenes.heal)")
+run(mc, 1.5)
+HL = "__ns.Editor.State().ui.examples.frames.healer.liquids[1]"
+FROST_B = mc.eval("__ns.Bars.Theme('frost').fillB")
+HOLY_B = mc.eval("__ns.Bars.Theme('holy').fillB")
+
+
+def same(a, b):
+    return all(abs(a[i] - b[i]) < 1e-6 for i in (1, 2, 3))
+
+
+check(mc.eval(f"{HL}.themeKey") == "holy" and same(mc.eval(f"{HL}.liquid.theme.fillB"), HOLY_B),
+      "the example's Renew in Holy's look")
+mc.execute(f"{HC}.tiles.frost.scripts.OnEnter()")
+check(same(mc.eval(f"{HL}.liquid.theme.fillB"), FROST_B) and mc.eval(f"{HL}.themeKey") == "holy",
+      "hovering a tile tries it on the heal liquids at once")
+mc.execute(f"{HC}.tiles.frost.scripts.OnLeave()")
+check(same(mc.eval(f"{HL}.liquid.theme.fillB"), HOLY_B), "and leaving it puts the look back")
+mc.execute(f"__click({HC}.tiles.frost)")
+check(mc.eval("__ns.Core.Get('healHolyColor')") == "frost" and same(mc.eval(f"{HL}.liquid.theme.fillB"), FROST_B)
+      and mc.eval(f"{MK}[2].summary.text") == "1 of 6 colours changed", "clicked, it is kept, and the card says so")
+check(same(mc.eval("__ns.HealMarker.DefaultTheme('holy').fillB"), HOLY_B), "the own-look tile stays Holy's")
+# A marker colour tried re-themes only the liquids it reaches (a review found every DoT and heal liquid re-themed).
+mc.execute(f"""__heals = 0
+    local liquid = __ns.Editor.State().ui.examples.frames.healer.liquids[1].liquid
+    local set = liquid.SetTheme
+    liquid.SetTheme = function(self, t) __heals = __heals + 1; return set(self, t) end
+    __ns.Core.Try('dotFireColor', 'frost'); __ns.Core.Try(nil)
+    __ns.Core.Try('healHolyColor', 'arcane'); __ns.Core.Try(nil)
+    liquid.SetTheme = set""")
+check(mc.eval("__heals") == 2, "a DoT colour tried leaves the heal liquids alone; a heal colour tried and left re-themes them")
+# A bandage keeps its pluses, in the theme's colours.
+mc.execute("__settings.healBandageColor:SetValue('fire')")
+run(mc, 2.5)
+BL = "__ns.Editor.State().ui.examples.frames.healer.liquids[2]"
+fire_amb = mc.eval("#__ns.Bars.Theme('fire').ambient")
+check(mc.eval(f"#{BL}.liquid.theme.ambient") == fire_amb + 1
+      and mc.eval(f"{BL}.liquid.theme.ambient[1].texture") == mc.eval("__ns.Bars.Theme('fire').ambient[1].texture"),
+      "a bandage on Fire keeps Fire's own sparks beside its pluses")
+check(mc.eval(f"{BL}.themeKey") == "bandage" and mc.eval(f"{BL}.liquid.theme.burst.texture") == "Plus"
+      and mc.eval(f"{BL}.liquid.theme.ambient[{fire_amb + 1}].texture") == "Plus"
+      and same(mc.eval(f"{BL}.liquid.theme.ambient[{fire_amb + 1}].to"), mc.eval("__ns.Bars.Theme('fire').swirlA"))
+      and mc.eval(f"{BL}.liquid.theme.swirl.texture") == "Flames",
+      "a bandage on Fire: its pluses rise as before, in Fire's colours, in Fire's liquid")
+# DoTs: the bleed keeps its heartbeat and jets, in the theme's colours.
+mc.execute("__settings.dotPhysicalColor:SetValue('frost'); __settings.dotShadowColor:SetValue('user:1')")
+mc.execute("__click(__ns.Editor.State().ui.scenes.fight)")
+for _ in range(400):
+    run(mc, 1 / 30)
+    if mc.eval("__ns.Editor.State().ui.examples.frames.marker.liquids[1].themeKey") == "shadow":
+        break
+DL = "__ns.Editor.State().ui.examples.frames.marker.liquids[1]"
+check(mc.eval(f"{DL}.themeKey") == "shadow" and same(mc.eval(f"{DL}.liquid.theme.fillB"),
+                                                     mc.eval("__ns.Bars.Theme('user:1').fillB")),
+      "a DoT school in a theme of the player's: the example's Corruption")
+check(mc.eval("__ns.Marker.DefaultTheme('blood').jetFrom") is None, "a bleed's own look keeps its own jets")
+# Deleting the player's theme puts the DoT colour back.
+mc.execute("__ns.Core.DeleteTheme('user:1')")
+check(mc.eval("__ns.Core.Get('dotShadowColor')") == "default"
+      and same(mc.eval(f"{DL}.liquid.theme.fillB"), mc.eval("__ns.Marker.DefaultTheme('shadow').fillB")),
+      "deleting a theme a marker took puts the marker's own look back")
+# The shield.
+SH = "(__ns.Shield.State())"
+check(mc.eval(f"{SH} ~= nil"), "the player's shield is built")
+own_rim = mc.eval(f"{{ {SH}.rim:GetVertexColor() }}")
+mc.execute(f"{SH}.rimFlare:SetAlpha(0.4); __settings.shieldColor:SetValue('2060FF')")
+r, g, b, a = mc.eval(f"{SH}.halo:GetVertexColor()")
+check(b > 0.9 and r < 0.3 and mc.eval(f"select(4, {SH}.rimFlare:GetVertexColor())") == 0.4,
+      f"a shield colour tints the shield built, keeping what each part's alpha is ({r:.2f}, {g:.2f}, {b:.2f})")
+r, g, b, a = mc.eval(f"{SH}.rim:GetVertexColor()")
+check(b > 0.95 and r < b, f"its core near white, toward the colour ({r:.2f}, {g:.2f}, {b:.2f})")
+mc.execute(f"__click({MK}[3].header); __click({MK}[3].colorRow.swatch); __pickColor(0, 1, 0)")
+check(mc.eval("__ns.Core.Get('shieldColor')") == "00FF00" and mc.eval(f"{MK}[3].summary.text") == "Your colour",
+      "the shield's card: its swatch opens the colour picker")
+mc.execute("__cancelColor(); __settings.plateThreat:SetValue(true); __settings.rageFury:SetValue(false)")
+mc.execute("__click(__ns.Editor.State().ui.defaults)")
+check(mc.eval("__ns.Core.Get('plateThreat')") is True and mc.eval("__ns.Core.Get('rageFury')") is False,
+      "Defaults on Markers leaves the other sub-tabs' settings alone")
+pt = mc.eval(f"{KW}.points.CENTER")
+check(mc.eval("__ns.Core.Get('dotKillIconAnchor')") == "PORTRAIT" and pt is not None and pt.x == 0 and pt.y == 0
+      and mc.eval(f"{KW}.points.TOPRIGHT") is None and mc.eval("__ns.Core.Get('plateKillIconAnchor')") == "LEFT"
+      and mc.eval("__ns.Core.Get('plateKillIconX')") == 0,
+      "and puts both kill icons back where they were")
+check(mc.eval("__ns.Core.Get('shieldColor')") == "FFDB85" and mc.eval("__ns.Core.Get('healHolyColor')") == "default"
+      and mc.eval("__ns.Core.Get('healBandageColor')") == "default",
+      "Defaults puts the Markers' colours and the shield's back")
+r, g, b, a = mc.eval(f"{SH}.rim:GetVertexColor()")
+check((r, g, b) == (own_rim[1], own_rim[2], own_rim[3]), "the shield exactly as it was")
+# Another profile put in use: the kill icon's place and the markers' colours follow at once (a review found them kept).
+mc.execute("__settings.dotKillIconAnchor:SetValue('TOPLEFT'); __settings.dotShadowColor:SetValue('frost')")
+mc.execute("__ns.Core.SetUseGlobal(false); __settings.dotKillIconAnchor:SetValue('BOTTOM'); "
+           "__settings.dotShadowColor:SetValue('fire'); __ns.Core.SetUseGlobal(true)")
+check(mc.eval(f"{KW}.points.TOPLEFT ~= nil") and mc.eval(f"{KW}.points.BOTTOM") is None
+      and same(mc.eval(f"{DL}.liquid.theme.fillB"), mc.eval("__ns.Bars.Theme('frost').fillB")),
+      "back on the account-wide settings, the kill icon and a DoT's colour are theirs again at once")
+check(not any("Error in" in m for m in chat(mc)), "no errors")
+# Nameplate DoTs alone (the target's marker off, as by default): the DoT card still opens for their colours and kill
+# icon (a review found them out of reach).
+np2 = session("{ setupDone = true, dots = false, plateHealth = true, plateDots = true }")
+np2.execute("function __click(b) b.scripts.OnClick(b) end; __ns.Editor.Open('combat')")
+C2 = "__ns.Editor.State().ui.pages.combat.markers[1]"
+check(np2.eval(f"{C2}.drawer.shown") and np2.eval(f"{C2}.summary.text").startswith("Nameplates only")
+      and np2.eval(f"{C2}.places[2].shown") and not np2.eval(f"{C2}.places[1].shown")
+      and not np2.eval(f"{C2}.stack[1].shown") and np2.eval(f"{C2}.stack[2].shown"),
+      "with only nameplate DoTs on, the DoT card opens first, with the nameplates' kill icon and not the target's")
+np2.execute("__settings.plateKillIconX:SetValue(30); __ns.Editor.Show('plates')")
+# Reported by a player: the Nameplates page had only the kill icon's switch, its place only on the Combat tab.
+NPP = "__ns.Editor.State().ui.pages.plates.places[1]"
+check(np2.eval(f"{NPP} ~= nil and {NPP}.shown")
+      and np2.eval(f"{NPP}.points.TOPLEFT.y") < np2.eval("__ns.Editor.State().ui.pages.plates.rows.plateKillIcon.points.TOPLEFT.y")
+      and np2.eval(f"{NPP}.box.anchorName.text") == "Left of the Bar"
+      and np2.eval(f"{NPP}.box.offsets[1].value.text") == "30",
+      "the Nameplates page has the kill icon's place too, under Kill Icon on Nameplates, showing what is set")
+np2.execute(f"local b = {NPP}.box.anchors[3]; b.scripts.OnClick(b)")
+check(np2.eval("__ns.Core.Get('plateKillIconAnchor')") == "TOPRIGHT"
+      and np2.eval(f"{NPP}.box.anchorName.text") == "Above, Right", "and moves it there")
+np2.execute(f"local b = {NPP}.box.anchors[4]; b.scripts.OnClick(b)")
+np2.execute("__settings.plateKillIcon:SetValue(false); __ns.Editor.Refresh()")
+check(not np2.eval(f"{NPP}.shown"), "hidden while the icon is off, as on the Combat tab")
+np2.execute("__settings.plateKillIcon:SetValue(true); __ns.Editor.Refresh()")
+np2.execute("__click(__ns.Editor.State().ui.defaults)")
+check(np2.eval("__ns.Core.Get('plateKillIconX')") == 0, "Defaults on the Nameplates page puts its kill icon's place back too")
+check(not any("Error in" in m for m in chat(np2)), "no errors")
+odd = session("{ setupDone = true, global = { healFoodColor = 'user:7', dotFireColor = 'nonsense', shieldColor = 'gold', "
+              "dotKillIconAnchor = 'MIDDLE', dotKillIconX = 900, dotKillIconY = 0/0, plateKillIconAnchor = 'PORTRAIT', "
+              "threatSafeColor = '33d946' } }")
+check(odd.eval("__ns.Core.Get('threatSafeColor')") == "33D946", "a colour saved in lower case is kept in upper case")
+check(odd.eval("__ns.Core.Get('healFoodColor')") == "default" and odd.eval("__ns.Core.Get('dotFireColor')") == "default"
+      and odd.eval("__ns.Core.Get('shieldColor')") == "FFDB85", "a saved marker colour this version does not know: its own")
+check(odd.eval("__ns.Core.Get('dotKillIconAnchor')") == "PORTRAIT" and odd.eval("__ns.Core.Get('dotKillIconX')") == 100
+      and odd.eval("__ns.Core.Get('plateKillIconAnchor')") == "LEFT"
+      and odd.eval("__ns.Core.Get('dotKillIconY')") == 0,
+      "a saved kill icon place out of range is brought back into it")
+
 print("== every theme")
 lua2 = session()
 lua2.execute("__ns.Editor.Open('player')")
 tiles = lua2.eval("__ns.Editor.State().ui.pages.player.cards[1].colour.tiles")
 keys = list(tiles.keys())
-check(len(keys) == 26, f"the editor has a tile for the game colour and every theme ({len(keys)})")
+check(len(keys) == 30, f"the editor has a tile for the game colour and every theme ({len(keys)})")
 broken = []
 for key in keys:
     lua2.execute(f"__settings.healthColor:SetValue('{key}'); __settings.powerColor:SetValue('{key}')")
@@ -1907,16 +2573,62 @@ FILL = "string.format('%.2f %.2f %.2f', unpack(__ns.Bars.stateOf[{}].liquid.them
 check(tf.eval(FILL.format(ST + ".player.f.health")) == tf.eval(FILL.format("PlayerFrame.healthbar"))
       and tf.eval(FILL.format(ST + ".player.f.power")) != "1.00 1.00 1.00",
       "with Game Colour a taller frame's liquid takes the game's colours, as at the game's heights, not a white one")
+# Asked for: Edit Mode's box round the taller frame, not the game's smaller one. Still anchored to the game's frame by
+# TOPLEFT then BOTTOMRIGHT (Edit Mode reads GetPoint(1) and (2) as offsets from it to snap and clamp), widened to ours.
+BOX = "(function(f) local t = {{}} for i = 1, f.Selection:GetNumPoints() do local p, rel, rp, x, y = f.Selection:GetPoint(i) " \
+      "t[#t + 1] = string.format('%s %s %s %.2f %.2f', p, tostring(rel == f), rp, x, y) end return table.concat(t, ', ') end)({})"
+check(tf.eval(BOX.format("TargetFrame")) == "TOPLEFT true TOPLEFT 20.00 -10.00, BOTTOMRIGHT true BOTTOMRIGHT -20.00 18.00",
+      "the target's Edit Mode box grows up with it (6 taller), still anchored to the game's frame")
+check(tf.eval(BOX.format("FocusFrame")) == "TOPLEFT true TOPLEFT 20.00 -16.00, BOTTOMRIGHT true BOTTOMRIGHT -20.00 18.00",
+      "a frame at the game's heights keeps the game's box")
 tf.execute("TargetFrame.buffsOnTop = true")
 run(tf, 0.3)
 check(tf.eval(ST + ".target.f.points.TOPLEFT.rel == TargetFrame") and tf.eval(ST + ".target.f.points.BOTTOMLEFT") is None,
       "with Buffs on Top (the game puts the target's auras above its art) it grows down instead, clear of them")
+check(tf.eval(BOX.format("TargetFrame")) == "TOPLEFT true TOPLEFT 20.00 -16.00, BOTTOMRIGHT true BOTTOMRIGHT -20.00 12.00",
+      "and its Edit Mode box grows down with it")
 tf.execute("TargetFrame.buffsOnTop = false")
 run(tf, 0.3)
 check(tf.eval(ST + ".target.f.points.BOTTOMLEFT.rel == TargetFrame"), "and up again without")
+# The box given back: at the game's heights, left for after combat, and the game's own read again when it anchors anew.
+eb = session("{ setupDone = true, petHealthHeight = 21, petPowerHeight = 7 }")
+run(eb, 0.5)
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT -8.10 -1.60, BOTTOMRIGHT true BOTTOMRIGHT -4.00 -5.40",
+      "the pet's Edit Mode box grows down with it (10 taller) and takes in its grown ring")
+eb.execute("__combat = true; __settings.petHealthHeight:SetValue(11)")
+run(eb, 0.5)
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT -8.10 -1.60, BOTTOMRIGHT true BOTTOMRIGHT -4.00 -5.40",
+      "back at the game's heights in combat, the box is left as it is")
+eb.execute("__combat = false; __fire('PLAYER_REGEN_ENABLED')")
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT 4.00 -3.00, BOTTOMRIGHT true BOTTOMRIGHT -4.00 6.00",
+      "and given back exactly as the game had it once combat ends")
+eb.execute("PetFrame.Selection:ClearAllPoints(); PetFrame.Selection:SetPoint('TOPLEFT', PetFrame, 'TOPLEFT', 2, -1);"
+           " PetFrame.Selection:SetPoint('BOTTOMRIGHT', PetFrame, 'BOTTOMRIGHT', -2, 4); __settings.petHealthHeight:SetValue(21)")
+run(eb, 1.5)
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT -8.10 -1.00, BOTTOMRIGHT true BOTTOMRIGHT -2.00 -6.00",
+      "taller again, the box is widened from the game's own insets as they are now")
+eb.execute("PetFrame.Selection:ClearAllPoints(); PetFrame.Selection:SetPoint('TOPLEFT', PetFrame, 'TOPLEFT', 4, -3);"
+           " PetFrame.Selection:SetPoint('BOTTOMRIGHT', PetFrame, 'BOTTOMRIGHT', -4, 6)")
+run(eb, 1.5)
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT -8.10 -1.60, BOTTOMRIGHT true BOTTOMRIGHT -4.00 -5.40",
+      "the game anchoring its box anew while ours shows (as at login): widened again within a second")
+eb.execute("__settings.petHealthHeight:SetValue(11)")
+run(eb, 0.5)
+check(eb.eval(BOX.format("PetFrame")) == "TOPLEFT true TOPLEFT 4.00 -3.00, BOTTOMRIGHT true BOTTOMRIGHT -4.00 6.00",
+      "and that one given back")
+check(not any("rror" in m for m in chat(eb)), "no errors")
 check(tf.eval("#" + ST + ".target.carried") >= 2
       and tf.eval("TargetFrame.TargetFrameContent.TargetFrameContentContextual.HighLevelTexture.alpha") == 0,
       "the icons round the portrait (the high level skull, the elite dragon) are carried to ours")
+# Seen in game: on a companion pet the game hides the target's level circle (CheckBattlePet), ours was left showing.
+CIRCLE = "TargetFrame.TargetFrameContent.TargetFrameContentMain.LevelBackgroundCircle"
+tf.execute(CIRCLE + ":Hide()")
+run(tf, 0.3)
+hidden = tf.eval(ST + ".target.f.circle.shown")
+tf.execute(CIRCLE + ":Show()")
+run(tf, 0.3)
+check(hidden is False and tf.eval(ST + ".target.f.circle.shown") is True,
+      "the target's level circle on ours hides and shows as the game's does (hidden on a battle pet)")
 # The combo points round the target's portrait (ComboFrame.lua): seen in game left round the game's smaller ring.
 cp = session("{ setupDone = true, targetHealthHeight = 40, targetPowerHeight = 20 }", """
     ComboFrame = CreateFrame("Frame", "ComboFrame", TargetFrame)
@@ -2652,9 +3364,10 @@ dm = session("{ setupDone = true, heals = false, shield = false, weakenedSoul = 
 run(dm, 0.5)
 check(dm.eval("__ns.Core.db.dots") is False and not dm.eval("__ns.Dots.IsEnabled()")
       and dm.eval("(__ns.Marker.State())") is None, "off by default: no tracking, no marker built")
+# The cast bar's own events (CastBar.lua) are the cast bar's, not the DoT tracking's.
 LISTENING = """(function()
     for _, f in ipairs(__frames) do
-        for e in pairs(f.events) do
+        for e in pairs(not __ns.CastBar.ours[f] and f.events or {}) do
             if e:find('^UNIT_SPELLCAST') or e == 'UNIT_COMBAT' then return true end
         end
     end
@@ -3158,7 +3871,7 @@ hm = session("{ setupDone = true }", "__player.class = 'PRIEST'")
 run(hm, 0.5)
 HEAL_EVENTS = """(function()
     for _, f in ipairs(__frames) do
-        if f.events.UNIT_SPELLCAST_CHANNEL_START then return true end
+        if not __ns.CastBar.ours[f] and f.events.UNIT_SPELLCAST_CHANNEL_START then return true end
     end
     return false
 end)()"""
@@ -3321,6 +4034,11 @@ check(hm.eval("__heal()") == 0, "and dying drops every heal")
 hm.execute("SlashCmdList.SMOOTHANIMATEDBARS('heals')")
 check(any("Heal marker (health): on" in m for m in chat(hm)) and any("HOT Renew" in m for m in chat(hm)),
       "/sab heals reports the marker and the tracking")
+hm.execute("SlashCmdList.SMOOTHANIMATEDBARS('heals Druid HoT On Me')")
+saved = "SmoothAnimatedBarsDB.healsProbe"
+check(hm.eval(f"#{saved}") == 2 and hm.eval(f"{saved}[2].note") == "Druid HoT On Me"
+      and any("HOT Renew" in m for m in hm.eval(f"{saved}[2].lines").values()),
+      "and keeps the report in the saved variables, with a note, to read after /reload")
 check(not any("Error in" in m for m in chat(hm)), "no errors (the player's health stayed secret)")
 hm.execute("__settings.heals:SetValue(false)")
 run(hm, 0.2)
@@ -3564,6 +4282,217 @@ run(oh, 10.5)
 check(oh.eval("__pm().others.themeKey") == "others", "a cast whose end was never seen is let go after a while")
 oh.execute("__heal_other('party1', 0, __PBAR.OtherHealPredictionBar); __unitTargets.party3 = nil")
 run(oh, 1)
+# Seen in game: a druid's heals on party and raid frames in the shared look. Rejuvenation is instant (no cast start)
+# and Regrowth heals on after its cast, so a heal over time is kept from its cast's success for its length.
+oh.execute("""__spells[774] = { 'Rejuvenation', 'Heals the target for 32 damage over 12 sec.' }
+    __unitTargets.party3 = 'party1'
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'party3', 'Cast-R1', 774)
+    __heal_other('party1', 120, __PBAR.OtherHealPredictionBar)""")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "nature", "a druid's instant Rejuvenation on this member: others' heals in Nature")
+run(oh, 8)
+check(oh.eval("__pm().others.themeKey") == "nature", "for as long as it heals, with nobody casting")
+oh.execute("__fire('UNIT_SPELLCAST_SUCCEEDED', 'party3', 'Cast-R2', 8936)")
+run(oh, 5)
+check(oh.eval("__pm().others.themeKey") == "nature", "Regrowth's heal over time after its cast: still Nature past the Rejuvenation")
+run(oh, 17)
+check(oh.eval("__pm().others.themeKey") == "others", "once both are over, heals still coming are the shared look again")
+oh.execute("__unitTargets.party3 = nil; __fire('UNIT_SPELLCAST_SUCCEEDED', 'party3', 'Cast-R3', 774)")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "nature", "one on a member we cannot tell (a mouseover cast): taken as anyone's")
+oh.execute("__unitTargets.party2 = 'party1'; __units.party2 = { isOtherPlayer = true, class = 'PRIEST', name = 'Pria', "
+           "guid = 'Player-1-00000003' }; __fire('UNIT_SPELLCAST_START', 'party2', 'Cast-P3', 2061)")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "holy", "a priest's heal known to be on this member comes before it")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party2', 'Cast-P3', 2061); __unitTargets.party2 = nil")
+casts = [m for m in oh.eval("__ns.HealMarker.Debug()").values() if m.startswith("Group cast:")]
+check(any("party3 heal over time 774: nature for 12 sec at party1" in m for m in casts),
+      "/sab heals lists the heals over time too")
+oh.execute("__heal_other('party1', 0, __PBAR.OtherHealPredictionBar)")
+run(oh, 13)
+# Seen in game: every other member's spell ID secret ("party3 cast a secret spell: unreadable"). A healer's cast at a
+# group member is taken as a heal; at anyone else, not. (A priest in the group too, so the group says nothing.)
+oh.execute("""__unitTargets.party3 = nil
+    __fire('UNIT_SPELLCAST_START', 'party3', 'Cast-X0', __secret(5176))
+    __heal_other('party1', 120, __PBAR.OtherHealPredictionBar)""")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "others", "a druid's secret spell at an enemy is no heal: the shared look")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party3', 'Cast-X0', __secret(5176)); __unitTargets.party3 = 'party1'; "
+           "__fire('UNIT_SPELLCAST_START', 'party3', 'Cast-X1', __secret(5185))")
+run(oh, 0.3)
+check(oh.eval("__pm().others.themeKey") == "nature", "a druid's secret spell cast at this member: a heal, Nature")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party3', 'Cast-X1', __secret(5185)); __unitTargets.party3 = nil")
+run(oh, 1)
+check(oh.eval("__pm().others.themeKey") == "others", "(its cast over: the shared look again)")
+oh.execute("__unitTargets.party3 = 'party1'; __fire('UNIT_SPELLCAST_SUCCEEDED', 'party3', 'Cast-X2', __secret(774)); "
+           "__unitTargets.party3 = nil")
+run(oh, 6)
+check(oh.eval("__pm().others.themeKey") == "nature",
+      "a druid's secret instant on this member: taken as a heal over time, Nature for a while")
+run(oh, 7)
+check(oh.eval("__pm().others.themeKey") == "others", "and let go after the usual length")
+casts = [m for m in oh.eval("__ns.HealMarker.Debug()").values() if m.startswith("Group cast:")]
+check(any("party3 cast a secret spell: a secret spell on a group member, nature at party1" in m for m in casts)
+      and any("party3 heal over time a secret spell: nature for 12 sec at party1" in m for m in casts),
+      "/sab heals says what was taken of the secret spells")
+# Nobody known to heal: the school the group's healers share, by role where one has it, else by class.
+oh.execute("__units.party2.class = 'WARRIOR'")
+run(oh, 2.2)
+check(oh.eval("__pm().others.themeKey") == "nature", "the only healer in the group a druid: others' heals in Nature")
+oh.execute("__units.party2.class = 'PRIEST'")
+run(oh, 2.2)
+check(oh.eval("__pm().others.themeKey") == "others", "a priest and a druid: the shared look")
+oh.execute("__units.party2.role = 'HEALER'; __units.party3.role = 'DAMAGER'")
+run(oh, 2.2)
+check(oh.eval("__pm().others.themeKey") == "holy", "the priest the group's healer by role: Holy")
+oh.execute("__units.party2.role = nil; __units.party3.role = nil; __heal_other('party1', 0, __PBAR.OtherHealPredictionBar)")
+run(oh, 2.2)
+# Others' heals over time are not in the game's prediction (asked for: they did not show). First, what the game gives
+# of them, in /sab heals: the members' buffs (out of combat only) and heals landing on them (UNIT_COMBAT).
+probe = lambda: [m for m in oh.eval("__ns.HealMarker.Debug()").values() if m.startswith("Others' HoTs")]
+oh.execute("__units.party1.buffs = { { spellId = 774, sourceUnit = 'party3', expirationTime = GetTime() + 8 },"
+           " { spellId = 1126, sourceUnit = 'player', expirationTime = 0 } }")
+check(any(m == "Others' HoTs, buffs on party1: 2 buffs; others': 774 from party3, 8.0 s left, heals 32 over 12 s"
+          for m in probe()), "/sab heals reads another player's heal over time off a member's buffs, the player's own left out")
+oh.execute("__combat = true")
+check(any(m.startswith("Others' HoTs, buffs on party1: buffs not readable (") for m in probe()),
+      "in combat it says the buffs cannot be read, as the game throws")
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'WOUND', '', __secret(40), 1); "
+           "__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(30), 8)")
+run(oh, 3)
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', 'CRITICAL', __secret(45), __secret(8))")
+lines = probe()
+check(any(m.endswith("heal on party1: HEAL, school 8, amount secret") for m in lines)
+      and any(m.endswith("heal on party1: HEAL CRITICAL, school secret, amount secret, 3.0 s after the last") for m in lines)
+      and not any("WOUND" in m for m in lines),
+      "and lists the heals landing on members, with the time since the last, hits left out")
+oh.execute("__combat = false; __units.party1.buffs = nil; __fire('UNIT_AURA', 'party1')")
+run(oh, 5) # (those two heals a tick apart were a run of ticks: over)
+# Others' heals over time shown (asked for). Out of combat, read off the member's buffs: a druid's Regrowth, 616 over
+# 21 s (7 ticks), 12 s left (4 ticks): 352 still to come, in Nature, under others' heals.
+HOT = "__pm().hots"
+oh.execute("""__spells[9856] = { 'Regrowth', 'Heals a friendly target for 1003 to 1119 and another 616 over 21 sec.' }
+    __units.party1.buffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __fire('UNIT_AURA', 'party1')""")
+run(oh, 0.3)
+check(oh.eval(HOT + " ~= nil") and oh.eval(HOT + ".pool.shown") and oh.eval(HOT + ".themeKey") == "nature"
+      and abs(oh.eval(HOT + ".run.value") - 352) < 0.01,
+      "another player's heal over time read off a member's buffs: the amount still to come, in its healer's look")
+check(oh.eval("__pm().clip.shown") and oh.eval(HOT + ".liquid.layerMap.ARTWORK[1]") == "BORDER"
+      and oh.eval(HOT + ".liquid.layerMap.ARTWORK[2]") == -5, "drawn under others' heals")
+oh.execute("__combat = true")
+run(oh, 3)
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(88), 1)")
+run(oh, 0.3)
+check(abs(oh.eval(HOT + ".run.value") - 264) < 0.01 and oh.eval(HOT + ".pool.shown"),
+      "into combat, where buffs cannot be read, it counts down by its ticks (264 after one)")
+run(oh, 5)
+check(not oh.eval(HOT + ".pool.shown"),
+      "and is let go once its member takes no heal for a tick and more (dispelled, overwritten)")
+# In combat, with no buffs read: heals landing a tick apart are a heal over time ticking, the next tick shown.
+oh.execute("__units.party1.buffs = nil; __fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(80), 1)")
+run(oh, 3)
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(80), 1)")
+run(oh, 0.3)
+check(oh.eval(HOT + ".pool.shown") and oh.eval("issecretvalue(" + HOT + ".run.value)")
+      and oh.eval(HOT + ".themeKey") == "others",
+      "in combat, heals landing a tick apart: the next tick shown, its secret amount handed on (the group's healers "
+      "differ: the shared look)")
+run(oh, 4.5)
+check(not oh.eval(HOT + ".pool.shown"), "once the ticks stop, it goes")
+# A heal just after a healer's cast at the member ended is that cast's, not a tick.
+oh.execute("""__unitTargets.party3 = 'party1'
+    __fire('UNIT_SPELLCAST_START', 'party3', 'Cast-T1', __secret(5185))
+    __fire('UNIT_SPELLCAST_STOP', 'party3', 'Cast-T1', __secret(5185))
+    __fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(400), 1)
+    __unitTargets.party3 = nil""")
+run(oh, 3)
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(80), 1)")
+run(oh, 0.3)
+check(not oh.eval(HOT + ".pool.shown"), "a heal landing as a healer's cast at the member ends is not taken for a tick")
+run(oh, 4)
+for n in range(2):
+    oh.execute(f"""__unitTargets.party3 = 'party1'
+        __fire('UNIT_SPELLCAST_START', 'party3', 'Cast-U{n}', __secret(5185))
+        __fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(400), 1)
+        __fire('UNIT_SPELLCAST_STOP', 'party3', 'Cast-U{n}', __secret(5185))
+        __unitTargets.party3 = nil""")
+    run(oh, 3)
+check(oh.eval(RUNS.format("party1")) is None and not oh.eval(HOT + ".pool.shown"),
+      "nor one landing just before the cast's end comes (taken back): two such casts a tick apart are no heal over time")
+# From a review: UNIT_SPELLCAST_SUCCEEDED comes at a channel's start, so it ends no cast.
+run(oh, 4)
+oh.execute("""__unitTargets.party3 = 'party1'
+    __fire('UNIT_SPELLCAST_CHANNEL_START', 'party3', 'Cast-Q1', __secret(740))
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'party3', 'Cast-Q1', __secret(740))""")
+run(oh, 1.5)
+check(oh.eval("__ns.HealMarker.OthersSchool('party1')") == "nature",
+      "a druid's channelled heal keeps its look past the success that comes at its start")
+oh.execute("__fire('UNIT_SPELLCAST_CHANNEL_STOP', 'party3', 'Cast-Q1', __secret(740)); __unitTargets.party3 = nil")
+run(oh, 13)
+# A healer's secret spell on a member may be a shield or a buff: it gives a look, never a first tick.
+oh.execute("""__combat = true; __unitTargets.party2 = 'party1'
+    __fire('UNIT_SPELLCAST_SUCCEEDED', 'party2', 'Cast-S1', __secret(17))
+    __unitTargets.party2 = nil""")
+run(oh, 3.1)
+oh.execute("__fire('UNIT_COMBAT', 'party1', 'HEAL', '', __secret(300), 1)")
+run(oh, 0.3)
+check(oh.eval(RUNS.format("party1")) is None and not oh.eval(HOT + ".pool.shown"),
+      "a heal a tick after a priest's secret spell on the member (a shield?) is not taken for a heal over time's tick")
+oh.execute("__combat = false")
+run(oh, 4)
+# From a second review. A heal over time read out of combat stays known when the member's GUID turns secret in combat.
+oh.execute("""__units.party1.buffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __fire('UNIT_AURA', 'party1')
+    __combat = true
+    __guidRaw = UnitGUID
+    UnitGUID = function(u) if u == 'party1' then return __secret('Player-1-00000002') end return __guidRaw(u) end""")
+run(oh, 0.3)
+check(oh.eval(HOT + ".pool.shown") and abs(oh.eval(HOT + ".run.value") - 352) < 0.01,
+      "a heal over time read out of combat stays when the member's GUID turns secret in combat")
+oh.execute("UnitGUID = __guidRaw; __combat = false; __units.party1.buffs = nil; __fire('UNIT_AURA', 'party1')")
+run(oh, 1)
+# A secret buff leaves what was known as it was.
+oh.execute("""__units.party1.buffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __fire('UNIT_AURA', 'party1')""")
+run(oh, 0.5)
+oh.execute("__units.party1.buffs = { __secret() }; __fire('UNIT_AURA', 'party1')")
+run(oh, 0.5)
+check(oh.eval(HOT + ".pool.shown"), "a buff the game answers with a secret leaves the known heal over time as it was")
+oh.execute("__units.party1.buffs = nil; __fire('UNIT_AURA', 'party1')")
+run(oh, 1)
+# The player's own heal over time, its caster's comparison secret: not taken for another player's.
+oh.execute("""__units.party1.buffs = { { spellId = 9856, sourceUnit = 'raid4', expirationTime = GetTime() + 12 } }
+    __units.raid4 = { isMe = true, class = 'PRIEST' }
+    local isUnit = UnitIsUnit
+    __isUnitRaw = isUnit
+    UnitIsUnit = function(a, b) if a == 'raid4' then return __secret(true) end return isUnit(a, b) end
+    __fire('UNIT_AURA', 'party1')""")
+run(oh, 0.5)
+check(not oh.eval(HOT + ".pool.shown"),
+      "a heal over time of the player's own, UnitIsUnit secret: known for theirs by GUID, not shown as another's")
+oh.execute("UnitIsUnit = __isUnitRaw; __units.raid4 = nil; __units.party1.buffs = nil; __fire('UNIT_AURA', 'party1')")
+run(oh, 1)
+# A spell pressed during a heal's cast fails with its own cast GUID: the cast is not over until its own end.
+oh.execute("""__units.party2.class = 'PRIEST'; __unitTargets.party2 = 'party1'
+    __fire('UNIT_SPELLCAST_START', 'party2', 'Cast-V1', __secret(2061))
+    __fire('UNIT_SPELLCAST_FAILED', 'party2', 'Cast-V9', __secret(139))""")
+run(oh, 1.2)
+check(oh.eval("__ns.HealMarker.OthersSchool('party1')") == "holy",
+      "another spell failing during a healer's cast (its own cast GUID) does not end that cast")
+oh.execute("__fire('UNIT_SPELLCAST_STOP', 'party2', 'Cast-V1', __secret(2061)); __unitTargets.party2 = nil")
+run(oh, 13)
+# Heal Marker turned on: the group's heals over time are read at once, not only as their buffs change.
+oh.execute("""__units.party1.buffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __settings.heals:SetValue(false)""")
+run(oh, 0.3)
+oh.execute("__settings.heals:SetValue(true)")
+run(oh, 0.5)
+check(oh.eval(HOT + ".pool.shown"), "Heal Marker turned on: a heal over time already on a member shows at once")
+oh.execute("__units.party1.buffs = nil; __fire('UNIT_AURA', 'party1')")
+run(oh, 1)
+oh.execute("__combat = false; __fire('PLAYER_REGEN_ENABLED')")
+run(oh, 5)
 # The player's own raid token: their heals are their own, whatever UnitIsUnit answers.
 oh.execute("""__units.raid4 = { isMe = true, class = 'PRIEST' }
     __spells[2050] = { 'Lesser Heal', 'Heals a friendly target for 47 to 58.' }
@@ -3613,6 +4542,19 @@ check(oh.eval("""(function()
     return d.seam == nil
 end)()"""), "on a raid-style frame: BACKGROUND 1..5 under your heal's front and over the button's background, cut by "
       "masks, no seam, the button's own bar taken over")
+# Others' heals over time on a raid-style frame and on the player frame: a druid's Regrowth read off the buffs.
+oh.execute("""__heal_other('party1', 0, CompactPartyFrameMember2.otherHealPrediction)
+    __units.party1.buffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __playerBuffs = { { spellId = 9856, sourceUnit = 'party3', expirationTime = GetTime() + 12 } }
+    __fire('UNIT_AURA', 'party1'); __fire('UNIT_AURA', 'player')""")
+run(oh, 0.5)
+check(oh.eval("__rm().hots.pool.shown") and oh.eval("__rm().hots.themeKey") == "nature"
+      and oh.eval("__rm().hots.seam") is None and oh.eval("__m().hots.pool.shown")
+      and abs(oh.eval("__m().hots.run.value") - 352) < 0.01,
+      "others' heals over time on a raid-style frame (no seam) and on the player frame too")
+oh.execute("__units.party1.buffs = nil; __playerBuffs = {}; __fire('UNIT_AURA', 'party1'); __fire('UNIT_AURA', 'player')")
+run(oh, 1)
+check(not oh.eval("__rm().hots.pool.shown") and not oh.eval("__m().hots.pool.shown"), "and gone with the buff")
 check(not any("Error" in m for m in chat(oh)), "no errors")
 print("== heals in other languages")
 # Forever's own text for its heals, bandages, food and drink in every language (Wowhead's tooltip API, dataEnv=16), each
@@ -3867,8 +4809,8 @@ rf.execute("""
             if f.parent == mover then return f end
         end
     end
-    function __listens(e)
-        for _, f in ipairs(__frames) do if f.events[e] then return true end end
+    function __listens(e) -- but the cast bar's own frame (CastBar.lua)
+        for _, f in ipairs(__frames) do if not __ns.CastBar.ours[f] and f.events[e] then return true end end
         return false
     end
 """)
@@ -5789,6 +6731,29 @@ wn.execute("local b = __ns.Options.Page().whatsNew; b.scripts.OnClick(b)")
 check(window(wn), "which opens it")
 wn.execute("SmoothAnimatedBarsWhatsNew:Hide(); __ns.Editor.Open(); local b = __ns.Editor.State().ui.whatsNew; b.scripts.OnClick(b)")
 check(window(wn), "and the editor's")
+CR = "SmoothAnimatedBarsWhatsNew.credit"
+check("patreon.com/Hotdoghands" in wn.eval(CR + ".label.text") and "Hotdoghands" in wn.eval(CR + ".label.text")
+      and wn.eval(CR + ".points.BOTTOM ~= nil") and wn.eval(CR + ".w") > 100,
+      "the credit and the Patreon on a strip of its own above the buttons, as Road to Sixty's")
+check(wn.eval(f"(select(1, {CR}.label:GetTextColor()))") > 0.9 and wn.eval(f"(select(2, {CR}.label:GetTextColor()))") < 0.9,
+      "in gold, so it is seen")
+wn.execute(CR + ".scripts.OnEnter(" + CR + ")")
+check(wn.eval("GameTooltip.lines[1]") == "Support Smooth Animated Bars" and wn.eval("GameTooltip.owner == " + CR)
+      and wn.eval(f"(select(1, {CR}.label:GetTextColor()))") == 1 and wn.eval(f"(select(2, {CR}.label:GetTextColor()))") == 1,
+      "under the mouse it lights up, with a tooltip saying a click copies the link")
+wn.execute(CR + ".scripts.OnLeave(" + CR + "); " + CR + ".scripts.OnClick(" + CR + ")")
+check(wn.eval(f"(select(2, {CR}.label:GetTextColor()))") < 0.9, "and goes back to gold after")
+check(wn.eval("__popup and __popup.shown and __popup.editBox.text") == "https://www.patreon.com/Hotdoghands"
+      and wn.eval("__popup.editBox.highlight ~= nil and __popup.editBox:HasFocus()")
+      and wn.eval("__popup.strata") == "FULLSCREEN_DIALOG",
+      "a click shows the link selected in a box to copy, over this window (the game can't open a browser)")
+wn.execute("__popup.editBox:SetText('typed'); __popup.info.EditBoxOnTextChanged(__popup.editBox, __popup.data)")
+check(wn.eval("__popup.editBox.text") == "https://www.patreon.com/Hotdoghands", "typing there puts the link back")
+wn.execute("__popup.info.EditBoxOnEnterPressed(__popup.editBox)")
+check(not wn.eval("__popup.shown"), "Enter closes it")
+check(wn.eval("__ns.Editor.State().ui.credit.label.text").startswith("Made by Hotdoghands")
+      and wn.eval("__ns.Editor.State().ui.credit.scripts.OnClick ~= nil"),
+      "the editor's credit copies the link too")
 many = [{"version": f"1.{i}.0", "sections": [("New", ["x"])]} for i in range(12, 0, -1)]
 wn.globals().__many = whatsnew_data.lua(many)
 wn.execute("assert(loadstring(__many))(nil, __ns)")
@@ -5820,7 +6785,7 @@ ex.execute("""
     end
     __ufHealth, __ufPower, __ufParty = __ufBar(180, 24), __ufBar(180, 12), __ufBar(120, 16)
 """)
-check(ex.eval("type(SmoothAnimatedBars) == 'table' and SmoothAnimatedBars.apiVersion == 1 "
+check(ex.eval("type(SmoothAnimatedBars) == 'table' and SmoothAnimatedBars.apiVersion == 2 "
               "and type(SmoothAnimatedBars.AddBar) == 'function'"), "a global table for other addons, with a version")
 check(ex.eval("__ns.Core.db.externalBars") is True, "allowed by default")
 taken = ex.eval("SmoothAnimatedBars.AddBar(__ufHealth, 'player', 'health')")
@@ -5991,7 +6956,10 @@ check(ex.eval("SmoothAnimatedBars.AddBar(PlayerFrame.healthbar, 'player', 'healt
           end
           return n
       end)()""") == 1, "one of our own bars (the game's player health) is declined: no second liquid")
-check(ex.eval("SmoothAnimatedBars.AddBar(__ufBar(100, 10), 'nameplate3', 'health')") is False, "a nameplate unit is declined")
+check(ex.eval("SmoothAnimatedBars.AddBar(__ufBar(100, 10), 'nameplate3', 'power')") is False
+      and ex.eval("SmoothAnimatedBars.AddBar(__ufBar(100, 10), 'nameplate', 'health')") is False
+      and ex.eval("__ns.Bars.Declined(__ufBar(100, 10), 'nameplate3', 'power')") is True,
+      "a nameplate's power is declined, and a unit that is no plate's token (before the settings have loaded too)")
 ex.execute("__turning = __ufBar(120, 14); SmoothAnimatedBars.AddBar(__turning, 'target', 'health')")
 run(ex, 0.3)
 ex.execute("__turning:SetOrientation('VERTICAL')")
@@ -6169,6 +7137,169 @@ ed.execute("__target = { guid = 'Creature-0-1-2-3-300-0002', name = 'Kobold' }; 
 run(ed, 0.5)
 check(not ed.eval("__em().clip.shown"), "a new target without DoTs: hidden")
 check(not any("Error in" in m for m in chat(ed)), "no errors")
+
+# Nameplates of another addon's own (FlareUI's, asked for), handed over with their tokens: the plates' DoT marker on
+# each, not only on the target's.
+fp = session("{ setupDone = true, dots = false, heals = false, manaBuild = false, plateHealth = true, plateDots = true }")
+fp.execute("""
+    __spells[172] = { 'Corruption', 'Corrupts the target, causing 90 Shadow damage over 18 sec.' }
+    function __cast(id, guid)
+        __fire('UNIT_SPELLCAST_SENT', 'player', __target and __target.name or '', guid, id)
+        __fire('UNIT_SPELLCAST_SUCCEEDED', 'player', guid, id)
+    end
+    function __aim(t) __target = t; __fire('PLAYER_TARGET_CHANGED') end
+    BOAR = { guid = 'Creature-0-1-2-3-299-0001', name = 'Mottled Boar', reaction = 2 }
+    WOLF = { guid = 'Creature-0-1-2-3-525-0002', name = 'Prowler', reaction = 2 }
+    KOBOLD = { guid = 'Creature-0-1-2-3-99-0003', name = 'Kobold', reaction = 2 }
+    function __fpBar()
+        local b = CreateFrame("StatusBar", nil, UIParent)
+        b.w, b.h, b.level = 120, 10, 6
+        b:SetStatusBarTexture(b:CreateTexture(nil, "ARTWORK"))
+        b:SetMinMaxValues(0, 100); b:SetValue(80)  -- a percentage, as an addon's bar may hold
+        b:SetStatusBarColor(0.9, 0.1, 0.1)
+        return b
+    end
+    -- The game's plates, faded by the addon as FlareUI fades them, and its own plates on the same tokens.
+    __fp = {}
+    for i, mob in ipairs({ BOAR, WOLF, KOBOLD }) do
+        local token = 'nameplate' .. i
+        __showPlate(token, mob)
+        __plates[token].UnitFrame:SetAlpha(0)
+        __fp[i] = __fpBar()
+        __fp[i].taken = SmoothAnimatedBars.AddBar(__fp[i], token, 'health', { name = 'FlareUI', level = 1 })
+    end
+    function __fm(i) return (select(3, __ns.Marker.State()))[__fp[i]] end
+""")
+run(fp, 0.5)
+check(fp.eval("__fp[1].taken and __fp[2].taken and __fp[3].taken")
+      and fp.eval("(select(2, __liquid(__fp[1])))") > 0 and fp.eval("__fp[1].fill.alpha") == 0,
+      "another addon's nameplates are taken with their tokens and get the liquid")
+fp.execute("__aim(BOAR); __cast(172, 'Cast-1'); __aim(WOLF); __cast(172, 'Cast-2'); __aim(nil)")
+run(fp, 1)
+check(fp.eval("__fm(1) ~= nil and __fm(1).clip.shown") and fp.eval("__fm(2) ~= nil and __fm(2).clip.shown")
+      and fp.eval("__fm(1).liquids[1].themeKey") == "shadow" and fp.eval("__fm(1).liquids[1].value") == 90,
+      "your DoTs on every one of their plates (not only your target's, as reported): Corruption on the boar's and the "
+      "wolf's, with no target at all")
+check(fp.eval("__fm(3) == nil or not __fm(3).clip.shown"), "a mob without your DoTs: no marker on its plate")
+check(fp.eval("issecretvalue(__fm(1).liquids[1].run.max)"),
+      "measured against the mob's real health, not the bar's percentage")
+check(fp.eval("__fm(1).clip.level") == 7 and fp.eval("(select(2, __ours(__fp[1]))).level") == 8
+      and not fp.eval("__fm(1).window.shown"),
+      "at the level the addon asked for, the plate's liquid a level above it, and no kill icon (beside the plate is the "
+      "addon's own)")
+check(fp.eval("""(function()
+    local _, _, mover = __ours(__fp[1])
+    local a = mover.points.TOPRIGHT
+    return a and a.rel == __fm(1).endFill and a.relPoint == "TOPLEFT"
+end)()"""), "the plate's liquid ends where the mob's health will end, the DoTs past it")
+fp.execute("__ns.Bars.Liquid(__fp[2]).energy = 0; __fire('UNIT_HEALTH', 'nameplate2')")
+run(fp, 0.05)
+check(fp.eval("__ns.Bars.Liquid(__fp[2]).energy") > 0, "its mob's health changes stir it")
+# The addon moves a plate to another mob: it hands it over again with the new token.
+fp.execute("SmoothAnimatedBars.AddBar(__fp[1], 'nameplate3', 'health', { name = 'FlareUI', level = 1 })")
+run(fp, 0.5)
+check(not fp.eval("__fm(1).clip.shown"), "a plate handed over again for an undotted mob: no marker")
+fp.execute("SmoothAnimatedBars.AddBar(__fp[1], 'nameplate1', 'health', { name = 'FlareUI', level = 1 })")
+run(fp, 0.5)
+check(fp.eval("__fm(1).clip.shown") and fp.eval("(select(2, __ours(__fp[1]))).level") == 8,
+      "and back on the boar: its Corruption is still there")
+fp.execute("__units.nameplate2.friendly = true")
+run(fp, 0.5)
+check(not fp.eval("__fm(2).clip.shown"), "a mob turned friendly: no marker")
+fp.execute("__units.nameplate2.friendly = nil; __settings.plateDots:SetValue(false)")
+run(fp, 0.5)
+check(not fp.eval("__fm(1).clip.shown") and fp.eval("(select(2, __ours(__fp[1]))).level") == 7
+      and fp.eval("(select(2, __liquid(__fp[1])))") > 0,
+      "Your DoTs on Nameplates off: the markers go, the liquid stays at the addon's level")
+fp.execute("__settings.plateDots:SetValue(true); __aim(BOAR); __cast(172, 'Cast-3'); __aim(nil)")
+run(fp, 1)
+check(fp.eval("__fm(1).clip.shown") and fp.eval("(select(2, __ours(__fp[1]))).level") == 8,
+      "on again: a new Corruption shows there")
+fp.execute("SmoothAnimatedBars.RemoveBar(__fp[1])")
+run(fp, 0.5)
+check(not fp.eval("__fm(1).clip.shown") and fp.eval("__fp[1].fill.alpha") == 1, "removed: marker and liquid gone")
+fp.execute("""
+    local proxy = __ours(__fp[2])
+    proxy:SetValue(__secret(), 'eased')
+    __fire('GROUP_ROSTER_UPDATE')
+""")
+check(fp.eval("(__ours(__fp[2])).interpolation") == "eased",
+      "a roster change (constant in a battleground) leaves a plate easing: it is no group member's bar")
+# Your Colours on Their Bars: the nameplates' colours, Game Colour being the plate's own.
+fp.execute("""
+    __showPlate('nameplate4', { guid = 'Creature-0-1-2-3-12-0004', name = 'Guard', reaction = 5, friendly = true })
+    __fp[4] = __fpBar()
+    __fp[4]:SetStatusBarColor(0.1, 0.9, 0.1)
+    SmoothAnimatedBars.AddBar(__fp[4], 'nameplate4', 'health', { name = 'FlareUI', level = 1 })
+    __settings.plateHealthColor:SetValue('arcane'); __settings.plateFriendlyColor:SetValue('fire')
+    __settings.externalColors:SetValue(true)
+""")
+run(fp, 0.5)
+check(fp.eval("__ns.Bars.Liquid(__fp[2]).theme.fillA[1] == __ns.Bars.Theme('arcane').fillA[1]")
+      and fp.eval("__ns.Bars.Liquid(__fp[4]).theme.fillA[1] == __ns.Bars.Theme('fire').fillA[1]"),
+      "with Your Colours on Their Bars, an enemy's plate takes the enemy nameplates' colour, a friend's the friendly "
+      "nameplates'")
+fp.execute("__settings.plateHealthColor:SetValue('game')")
+run(fp, 0.5)
+r, g, b = fp.eval("__tint(__fp[2])")
+check(r > g and r > b, f"and Game Colour there is the plate's own red, not green health ({r:.2f}, {g:.2f}, {b:.2f})")
+FIRE = "__ns.Bars.Theme('fire').fillA[1]"
+fp.execute("__units.nameplate4.friendly = nil; __fire('NAME_PLATE_UNIT_ADDED', 'nameplate4')")
+run(fp, 0.5)
+took_enemy = fp.eval(f"__ns.Bars.Liquid(__fp[4]).theme.fillA[1] ~= {FIRE}")
+fp.execute("__units.nameplate4.friendly = true")
+fp.execute("SmoothAnimatedBars.AddBar(__fp[4], 'nameplate4', 'health', { name = 'FlareUI', level = 1 })")
+run(fp, 0.5)
+check(took_enemy and fp.eval(f"__ns.Bars.Liquid(__fp[4]).theme.fillA[1] == {FIRE}"),
+      "a kept plate whose token goes to a mob of the other side takes that side's colour, by the plate event or handed "
+      "over again with the same arguments (a review found it kept the old side's)")
+# A bar handed over as a plate, then as the target (FlareUI before its pull request): the two markers share its raise.
+fp.execute("""
+    __settings.dots:SetValue(true)
+    __aim(WOLF); __cast(172, 'Cast-4')
+""")
+run(fp, 1)
+fp.execute("SmoothAnimatedBars.AddBar(__fp[2], 'target', 'health', { name = 'FlareUI', level = 1 })")
+run(fp, 1)
+check(fp.eval("(select(2, __ours(__fp[2]))).level") == 8 and fp.eval("(select(4, __ns.Marker.State()))[__fp[2]].clip.shown"),
+      "a plate's bar handed over as the target: the target's marker on it, the liquid still over it (a review found the "
+      "plate's marker going took the raise away)")
+fp.execute("""
+    __aim(nil); __settings.dots:SetValue(false)
+    SmoothAnimatedBars.AddBar(__fp[2], 'nameplate2', 'health', { name = 'FlareUI', level = 1 })
+""")
+run(fp, 0.5)
+# A hidden plate the addon keeps on a token another of its plates shows, handed over last: the shown one still stirs.
+fp.execute("""
+    __kept = __fpBar()
+    SmoothAnimatedBars.AddBar(__kept, 'nameplate2', 'health', { name = 'FlareUI', level = 1 })
+    __kept:Hide()
+    SmoothAnimatedBars.AddBar(__fp[2], 'nameplate2', 'health', { name = 'FlareUI', level = 1 })
+    SmoothAnimatedBars.AddBar(__kept, 'nameplate2', 'health', { name = 'FlareUI', level = 1 })
+""")
+run(fp, 0.5)
+fp.execute("__ns.Bars.Liquid(__fp[2]).energy = 0; __fire('UNIT_HEALTH', 'nameplate2')")
+run(fp, 0.05)
+check(fp.eval("__ns.Bars.Liquid(__fp[2]).energy") > 0,
+      "a hidden plate kept on the same token does not take the shown one's events (a review found it could)")
+fp.execute("SmoothAnimatedBars.RemoveBar(__kept)")
+fp.execute("__settings.externalColors:SetValue(false); __settings.plateHealthColor:SetValue('same'); "
+           "__settings.plateFriendlyColor:SetValue('same')")
+# At most 25 shown at once; plates the addon has hidden (kept for the next mob, as FlareUI keeps them) do not count.
+fp.execute("""
+    __crowd, __crowdTaken = {}, 0
+    for i = 1, 26 do
+        __crowd[i] = __fpBar()
+        if SmoothAnimatedBars.AddBar(__crowd[i], 'nameplate' .. (10 + i), 'health') then __crowdTaken = __crowdTaken + 1 end
+    end
+""")
+check(fp.eval("__crowdTaken") == 22, f"at most 25 plates showing ({fp.eval('__crowdTaken')} more taken beside 3)")
+fp.execute("__crowd[1]:Hide(); __late = SmoothAnimatedBars.AddBar(__crowd[26], 'nameplate36', 'health')")
+check(fp.eval("__late") is True, "a plate the addon hid frees a place")
+fp.execute("SmoothAnimatedBars.AddBar(__crowd[1], 'nameplate40', 'health')")
+check(fp.eval("SmoothAnimatedBars.HasBar(__crowd[1])"),
+      "and a plate it kept is taken back on a new token, whatever the count (the addon caps its own)")
+check(not any("Error in" in m or "Could not" in m for m in chat(fp)), "no errors")
 
 # Loaded before us (no OptionalDeps): the call comes before our settings are there.
 early = LuaRuntime(unpack_returned_tuples=True)
@@ -6604,6 +7735,834 @@ sp.execute("__ns.Core.db.animationSpeed = 100; __ns.Bars.ApplyOptions()")
 sp.execute("SlashCmdList.SMOOTHANIMATEDBARS('')")
 run(sp, 0.3)
 check(not any("Error" in m for m in chat(sp)), "no errors")
+
+print("== the player's cast bar (CastBar.lua)")
+cb = session()
+cb.execute("""
+    __cb = PlayerCastingBarFrame
+    function __b() return __ns.Bars.stateOf[__cb] end
+    function __theme() return __b().liquid.theme.name end
+""")
+run(cb, 0.2)
+check(cb.eval("__b() ~= nil and __b().live") and not cb.eval("__b().clip.clipsChildren")
+      and cb.eval("__b().mask ~= nil and __b().mask.file:find('Square') ~= nil"),
+      "the player's cast bar gets a liquid, cut by a square mask of ours, not a clipping frame")
+check(cb.eval("__b().liquid.body.layer") == "BORDER" and cb.eval("__cb.Border.layer") == "ARTWORK"
+      and cb.eval("__b().clip.useParentLevel"),
+      "drawn at the bar's level in its BORDER layer: under the game's border, spark, flash and text")
+check(cb.eval("__b().asleep") is True and not cb.eval("__cb.shown"), "no cast: the bar hidden, its liquid asleep")
+cb.execute("__g = __cast('cast', 1.5)")
+run(cb, 0.05)
+check(cb.eval("__cb.fill.alpha") == 0 and cb.eval("__cb.fill.atlas") == "ui-castingbar-filling-standard",
+      "a cast: the game's fill, swapped and at full alpha again, hidden under the liquid")
+check(cb.eval("__theme()") == "Spellfire", "a cast in gold (Spellfire)")
+same = True
+for _ in range(20):
+    run(cb, 1 / 60)
+    same = same and cb.eval("__b().proxy.value == __cb.value and __b().proxy.interpolation == nil")
+check(same, "fed every frame, unsmoothed: the liquid's front where the game's spark is")
+# Its particles build up as the cast nears its end, and never show left of the bar.
+check(cb.eval("__b().moteMask ~= nil and __b().liquid.motes[1].tex.masks ~= nil") and cb.eval(
+      "(function() for _, m in ipairs(__b().liquid.motes[1].tex.masks) do if m == __b().moteMask then return true end end"
+      " return false end)()"), "its motes cut by a mask of their own, from the bar's left edge")
+early = cb.eval("__b().liquid.ambientGain")
+e0 = cb.eval("__b().liquid.energy")
+cb.execute("__fire('UNIT_SPELLCAST_SUCCEEDED', 'player', 'Cast-other', 2)")
+check(cb.eval("__b().liquid.energy") == e0, "an instant spell during the cast: no splash")
+run(cb, 1.0)
+late = cb.eval("__b().liquid.ambientGain")
+check(early < 0.1 and late > 0.6 and late <= 1, f"its particles build up through the cast ({early:.2f}, then {late:.2f})")
+run(cb, 0.5)
+cb.execute("__castEnd('done', __g)")
+check(cb.eval("__b().liquid.energy") > e0 + 0.5 and cb.eval("__cb.fill.atlas") == "ui-castingbar-full-standard",
+      "its completion: a splash off the front")
+run(cb, 0.05)
+check(cb.eval("__cb.fill.alpha") == 0, "the game's full art swapped in, hidden too")
+run(cb, 1)
+check(not cb.eval("__cb.shown") and cb.eval("__b().asleep") is True, "faded out and hidden: the liquid asleep again")
+cb.execute("__g = __cast('channel', 2)")
+run(cb, 0.1)
+check(cb.eval("__theme()") == "Emerald" and cb.eval("__cb.shown"), "a channel in green (Emerald)")
+check(cb.eval("__b().liquid.ambientGain") < 0.1, "a channel's build up too as it runs out: little at its start")
+cb.execute("__castEnd('channel interrupted', __g)")
+check(cb.eval("__theme()") == "Crimson", "a channel interrupted: red (Crimson)")
+run(cb, 1)
+cb.execute("__g = __cast('cast', 2)")
+run(cb, 0.3)
+check(cb.eval("__theme()") == "Spellfire", "the next cast: gold again")
+cb.execute("__castEnd('interrupted', __g)")
+check(cb.eval("__theme()") == "Crimson" and cb.eval("__ns.CastBar.BY_UNIT.player.going") is None, "a cast interrupted: red")
+check(cb.eval("__b().liquid.cloudDark.u == 0 and __b().liquid.cloudDark.v == 0 and __b().liquid.cloudLight.v == 0"),
+      "its still cracks drawn from their top, not where Spellfire's clouds had drifted to")
+run(cb, 1)
+check(cb.eval("__theme()") == "Crimson", "red while the game's bar holds and fades")
+run(cb, 2)
+check(cb.eval("__theme()") == "Spellfire", "gold again once faded (Edit Mode shows the bar with no cast going)")
+cb.execute("__fire('UNIT_SPELLCAST_FAILED', 'player', 'Cast-x', 3); __g = __cast('cast', 1)")
+run(cb, 0.1)
+cb.execute("__fire('UNIT_SPELLCAST_FAILED', 'player', 'Cast-y', 4)")
+check(cb.eval("__theme()") == "Spellfire" and cb.eval("__ns.CastBar.BY_UNIT.player.going") == "cast",
+      "another spell pressed during a cast fails with its own GUID: the cast goes on, gold (the game's castID check)")
+e0 = cb.eval("__b().liquid.energy")
+cb.execute("__fire('UNIT_SPELLCAST_SUCCEEDED', 'player', __g, 1)")
+check(cb.eval("__b().liquid.energy") > e0, "and its completion still splashes")
+cb.execute("__fire('UNIT_SPELLCAST_STOP', 'player', __g, 1)")
+run(cb, 3)
+cb.execute("__g = __cast('cast', 1)")
+run(cb, 0.1)
+cb.execute("__fire('UNIT_SPELLCAST_FAILED', 'player', __g, 4)")
+check(cb.eval("__theme()") == "Crimson", "a failure of the cast going: red")
+run(cb, 3)
+cb.execute("__g = __cast('channel', 2)")
+run(cb, 0.1)
+cb.execute("__fire('UNIT_SPELLCAST_FAILED', 'player', 'Cast-z9', 4); __fire('UNIT_SPELLCAST_INTERRUPTED', 'player', 'Cast-z9', 4)")
+check(cb.eval("__theme()") == "Emerald", "a spell failing during a channel: the channel stays green")
+cb.execute("__castEnd('channel done', __g)")
+run(cb, 3)
+# Two interrupts close together: only the second's timer clears its red.
+cb.execute("__g = __cast('cast', 2)")
+run(cb, 0.1)
+cb.execute("__castEnd('interrupted', __g)")
+run(cb, 1.0)
+cb.execute("__g = __cast('cast', 2)")
+run(cb, 0.8)
+cb.execute("__castEnd('interrupted', __g)")
+run(cb, 0.8)
+check(cb.eval("__theme()") == "Crimson", "a second interrupt soon after the first: red until its own timer, not the first's")
+run(cb, 2)
+check(cb.eval("__theme()") == "Spellfire", "then gold again")
+cb.execute("__g = __cast('cast', 1); __fire('UNIT_SPELLCAST_FAILED', 'player', __g, 4)")
+check(cb.eval("__theme()") == "Crimson", "a failure during a cast: red")
+run(cb, 3)
+# The client may send a cast's stop just before its success or interrupt (Dots.lua and Heals.lua allow for it): either
+# way round, it lands with its splash, or turns red.
+cb.execute("__g = __cast('cast', 1)")
+run(cb, 0.3)
+e0 = cb.eval("__b().liquid.energy")
+cb.execute("__fire('UNIT_SPELLCAST_STOP', 'player', __g, 1); __fire('UNIT_SPELLCAST_SUCCEEDED', 'player', __g, 1)")
+check(cb.eval("__b().liquid.energy") > e0 and cb.eval("__theme()") == "Spellfire",
+      "its stop before its success: the landing splash all the same")
+run(cb, 3)
+cb.execute("__g = __cast('cast', 1)")
+run(cb, 0.3)
+cb.execute("__fire('UNIT_SPELLCAST_STOP', 'player', __g, 1); __fire('UNIT_SPELLCAST_INTERRUPTED', 'player', __g, 1)")
+check(cb.eval("__theme()") == "Spellfire",
+      "an interrupt after its stop: gold, as the game's bar, which is no longer casting and ignores it")
+run(cb, 3)
+cb.execute("__g = __cast('cast', 1)")
+run(cb, 0.3)
+cb.execute("__fire('UNIT_SPELLCAST_STOP', 'player', __g, 1)")
+run(cb, 1)
+e0 = cb.eval("__b().liquid.energy")
+cb.execute("__fire('UNIT_SPELLCAST_SUCCEEDED', 'player', __g, 1)")
+check(cb.eval("__b().liquid.energy") <= e0, "but not a success long after its stop")
+run(cb, 3)
+# A channel's end and its interrupt: each splashes off the front.
+cb.execute("__g = __cast('channel', 1)")
+run(cb, 0.3)
+e0 = cb.eval("__b().liquid.energy")
+cb.execute("__castEnd('channel done', __g)")
+check(cb.eval("__b().liquid.energy") > e0, "a channel run out: its splash")
+run(cb, 3)
+cb.execute("__g = __cast('channel', 2)")
+run(cb, 0.3)
+e0 = cb.eval("__b().liquid.energy")
+cb.execute("__castEnd('channel interrupted', __g)")
+check(cb.eval("__b().liquid.energy") > e0 and cb.eval("__theme()") == "Crimson", "a channel interrupted: red, and its splash")
+# The game then fills the bar to full: its particles stay up through the fade, a channel's as a cast's (one whose
+# Interrupted colour has particles: Crimson has none of its own).
+run(cb, 0.3)
+check(cb.eval("__b().liquid.ambientGain") > 0.9,
+      f"filled after a channel's interrupt: read as full, not as a channel run out ({cb.eval('__b().liquid.ambientGain'):.2f})")
+run(cb, 3)
+# Where the bar's value is secret, its particles all show, not none.
+cb.execute("__g = __cast('cast', 2)")
+run(cb, 0.2)
+cb.execute("__ns.CastBar.Update(__ns.CastBar.BY_UNIT.player, { bar = { GetValue = function() return __secret(1) end, "
+           "GetMinMaxValues = function() return 0, 2 end }, liquid = __b().liquid })")
+check(cb.eval("__b().liquid.ambientGain") == 1, "a secret value: its particles all shown")
+cb.execute("__castEnd('done', __g)")
+run(cb, 3)
+# Your bar turned on mid-craft: looked up as crafting.
+cb.execute("__settings.castBar:SetValue(false)")
+run(cb, 0.1)
+cb.execute("__g = __cast('craft', 3)")
+run(cb, 0.2)
+cb.execute("__settings.castBar:SetValue(true)")
+run(cb, 0.2)
+check(cb.eval("__theme()") == "Artisan", "your cast bar turned on mid-craft: the crafting look")
+cb.execute("__castEnd('done', __g)")
+run(cb, 3)
+# A trade skill on the target: the game's target bar hides for it, and ours keeps a cast's look.
+cb.execute("__tg = __cast('craft', 1, 'target')")
+run(cb, 0.1)
+check(cb.eval("__ns.CastBar.BY_UNIT.target.kind") == "cast", "a target's trade skill: no crafting look (its bar hides for it)")
+e0 = cb.eval("__ns.Bars.stateOf[TargetFrameSpellBar].liquid.energy")
+cb.execute("__castEnd('done', __tg, 'target')")
+check(cb.eval("__ns.Bars.stateOf[TargetFrameSpellBar].liquid.energy") <= e0, "and no splash on its hidden bar when it completes")
+run(cb, 3)
+cb.execute("__g = __cast('cast', 1); __castEnd('done', __g); __fire('UNIT_SPELLCAST_FAILED', 'player', 'Cast-z', 5)")
+check(cb.eval("__theme()") == "Spellfire", "a failure with no cast going (out of range): the bar fading out stays gold")
+# Crafting: a look of its own (the game's ApplyingCrafting), told by UnitCastingInfo's isTradeSkill; a cast all the same.
+run(cb, 3)
+cb.execute("__g = __cast('craft', 2)")
+run(cb, 0.1)
+check(cb.eval("__theme()") == "Artisan" and cb.eval("__ns.CastBar.BY_UNIT.player.going") == "cast",
+      "a craft in its own look (Artisan), a cast all the same")
+e0 = cb.eval("__b().liquid.energy")
+cb.execute("__castEnd('done', __g)")
+check(cb.eval("__b().liquid.energy") > e0, "a craft completed: the splash off its front")
+run(cb, 0.5)
+cb.execute("__g = __cast('cast', 1)")
+run(cb, 0.1)
+check(cb.eval("__theme()") == "Spellfire", "the next spell: gold again")
+cb.execute("__castEnd('done', __g); __g = __cast('craft', 2)")
+run(cb, 0.3)
+cb.execute("__castEnd('interrupted', __g)")
+check(cb.eval("__theme()") == "Crimson", "a craft interrupted: red, as the game shows it")
+run(cb, 3)
+cb.execute("__g = __cast('craft secret', 1)")
+run(cb, 0.1)
+check(cb.eval("__theme()") == "Spellfire", "a craft whose isTradeSkill came secret: never compared, shown as a cast")
+cb.execute("__castEnd('done', __g)")
+run(cb, 3)
+cb.execute("__settings.castCraftColor:SetValue('frost'); __g = __cast('craft', 1)")
+run(cb, 0.1)
+check(cb.eval("__theme()") == cb.eval("__ns.Themes.Get('frost').name"), "Crafting's own colour setting")
+cb.execute("__castEnd('done', __g); __settings.castCraftColor:SetValue('game')")
+run(cb, 3)
+# /sab cast: every cast bar change of ours off, to compare with the game's, and back as they were.
+cb.execute("__settings.focusCastBar:SetValue(false); SlashCmdList.SMOOTHANIMATEDBARS('cast')")
+run(cb, 0.1)
+check(not cb.eval("__ns.Core.db.castBar") and not cb.eval("__ns.Core.db.targetCastBar") and not cb.eval("__b().live"),
+      "/sab cast: the game's own cast bars")
+cb.execute("SlashCmdList.SMOOTHANIMATEDBARS('cast')")
+run(cb, 0.1)
+check(cb.eval("__ns.Core.db.castBar") and cb.eval("__ns.Core.db.targetCastBar") and not cb.eval("__ns.Core.db.focusCastBar")
+      and cb.eval("__b().live"), "/sab cast again: ours back, as they were (the focus's left off)")
+cb.execute("SlashCmdList.SMOOTHANIMATEDBARS('cast on')")
+check(cb.eval("__ns.Core.db.castBar") and not cb.eval("__ns.Core.db.focusCastBar"),
+      "/sab cast on: no change when on already, the focus's left off")
+cb.execute("__settings.focusCastBar:SetValue(true)")
+run(cb, 0.1)
+# Bar Height for your cast bar (castBarHeight, CastBar.Tall): at the game's 11 nothing of ours, taller a bar of ours
+# over the game's, grown up from its bottom, with the liquid; locked under the player frame, the game's again.
+cb.execute("""function __pu() return __ns.CastBar.BY_UNIT.player end
+    function __tb2() return __ns.Bars.stateOf[__pu().tall] end""")
+check(cb.eval("__pu().tall") is None and cb.eval("__cb.Spark:GetAlpha()") == 1,
+      "your cast bar at the game's height: no bar of ours built, the game's spark left alone")
+cb.execute("__settings.castBarHeight:SetValue(20)")
+run(cb, 0.1)
+check(cb.eval("__pu().tall ~= nil and __pu().tall:GetParent() == __cb and __pu().tall.h") == 20
+      and cb.eval("select(2, __pu().tall:GetPoint(1)) == __cb")
+      and cb.eval("(__pu().tall:GetPoint(1))") == "BOTTOMLEFT",
+      "taller: a bar of ours 20 high, a child of the game's, grown up from its bottom edge")
+check(cb.eval("__tb2() ~= nil and __tb2().live") and not cb.eval("__b().live"),
+      "the liquid on ours, not on the game's bar")
+check(cb.eval("#__pu().tall.art.border") == 3 and cb.eval("__pu().tall.art.border[1].h") == 4
+      and cb.eval("__pu().tall.art.spark.h") == 29,
+      "its border in three slices, the edges keeping their 4, its spark as tall as it and 4.5 over each edge")
+check(cb.eval("#__pu().tall.art.sparkSlices") == 3 and cb.eval("__pu().tall.art.sparkSlices[1].h") == 4.5
+      and cb.eval("__pu().tall.art.sparkSlices[3].h") == 4.5,
+      "its spark in three slices, its tapered ends kept at 4.5, only its middle stretched")
+check(cb.eval("select(2, __pu().tall.art.spark:GetPoint(1)) == __pu().tall:GetStatusBarTexture()")
+      and cb.eval("(__pu().tall.art.spark:GetPoint(1))") == "CENTER"
+      and cb.eval("(select(3, __pu().tall.art.spark:GetPoint(1)))") == "RIGHT",
+      "its spark on its fill's edge, wherever the game's value puts it (a channel's shrinking too)")
+check(cb.eval("__tb2().liquid.n") == cb.eval("__ns.Liquid.RowsFor(30)"),
+      "its liquid's front sliced for the tallest it can be, so it stays smooth at any height")
+cb.execute("__g = __cast('cast', 2)")
+run(cb, 0.6)
+check(cb.eval("__pu().tall.value == __cb.value and select(2, __pu().tall:GetMinMaxValues()) == 2")
+      and cb.eval("__ns.Bars.stateOf[__pu().tall].liquid.theme.name") == "Spellfire",
+      "it takes the game's bar's value every frame, and the cast's look")
+check(cb.eval("__cb.Spark:GetAlpha()") == 0 and cb.eval("__pu().tall.art.spark:GetAlpha()") == 1,
+      "the game's spark faded while ours shows")
+check(cb.eval("__cb.Background:GetAlpha()") == 0 and cb.eval("__cb.Border:GetAlpha()") == 0
+      and cb.eval("__cb:GetStatusBarTexture():GetAlpha()") == 0,
+      "and its background, border and fill, so none shows through ours as the bar fades out")
+check(cb.eval("__tb2().width") == 208 and cb.eval("""(function() local n = 0
+    for _, t in ipairs(__tb2().liquid.textures) do if t.shown then n = n + 1 end end return n end)()""") > 0,
+      "its liquid drawn, the game's bar's width")
+e0 = cb.eval("__tb2().liquid.energy")
+cb.execute("__tb2().sight = 'shown'; __castEnd('interrupted', __g)")
+run(cb, 0.05)
+check(cb.eval("__tb2().liquid.energy") > e0 and cb.eval("__tb2().liquid.theme.name") == "Crimson"
+      and cb.eval("__pu().tall.art.sparkAtlas") == "ui-castingbar-pip-red",
+      "interrupted: red, its splash on ours, our spark the game's red pip")
+run(cb, 3)
+cb.execute("__cb.look = 'UNITFRAME'; __g = __cast('cast', 1)")
+run(cb, 0.2)
+check(not cb.eval("__pu().tall:IsShown()") and cb.eval("__b().live") and cb.eval("__cb.Spark:GetAlpha()") == 1
+      and cb.eval("__cb.Background:GetAlpha()") == 1 and cb.eval("__cb.Border:GetAlpha()") == 1
+      and cb.eval("__cb:GetStatusBarTexture():GetAlpha()") == 0,
+      "locked under the player frame (the game's UNITFRAME look): the game's bar again, its spark, background and "
+      "border given back, its fill under the liquid again")
+cb.execute("__castEnd('done', __g); __cb.look = 'CLASSIC'")
+run(cb, 0.2)
+cb.execute("__g = __cast('cast', 1)")
+run(cb, 0.2)
+check(cb.eval("__pu().tall:IsShown()") and cb.eval("__tb2().live"), "freed again: taller again")
+# Edit Mode's box: raised by however much taller ours is, out of combat; given back at the game's height.
+cb.execute("""function __box() local s = __cb.Selection
+    local _, _, _, x1, y1 = s:GetPoint(1); local _, _, _, x2, y2 = s:GetPoint(2)
+    return x1 .. ',' .. y1 .. ',' .. x2 .. ',' .. y2 end""")
+check(cb.eval("__box()") == "0,9,0,-12", f"Edit Mode's box round ours: its top 9 higher ({cb.eval('__box()')})")
+cb.execute("__combat = true; __settings.castBarHeight:SetValue(24)")
+run(cb, 0.1)
+check(cb.eval("__box()") == "0,9,0,-12", "in combat: the box left as it is till out of it")
+cb.execute("__combat = false; __fire('PLAYER_REGEN_ENABLED')")
+check(cb.eval("__box()") == "0,13,0,-12", f"out of combat: round the 24 high bar ({cb.eval('__box()')})")
+# The game anchors its box anew (Cast Bar Underneath toggled, a layout applied): raised round ours again within a second.
+cb.execute("__cb.Selection:ClearAllPoints(); __cb.Selection:SetPoint('TOPLEFT', __cb, 'TOPLEFT', 0, 0)"
+           "; __cb.Selection:SetPoint('BOTTOMRIGHT', __cb, 'BOTTOMRIGHT', 0, -12)")
+run(cb, 1.2)
+check(cb.eval("__box()") == "0,13,0,-12", f"the game's box anchored anew: raised round ours again ({cb.eval('__box()')})")
+# Locked under the player frame with no cast going: noticed within a second, the game's pieces given back.
+cb.execute("__castEnd('done', __g)")
+run(cb, 3)
+cb.execute("__cb.look = 'UNITFRAME'")
+run(cb, 1.2)
+check(not cb.eval("__pu().tall:IsShown()") and cb.eval("__cb.Border:GetAlpha()") == 1 and cb.eval("__box()") == "0,0,0,-12",
+      "locked under the player frame with no cast going: ours given back within a second, the box too")
+cb.execute("__cb.look = 'CLASSIC'")
+run(cb, 1.2)
+cb.execute("__g = __cast('cast', 2)")
+run(cb, 0.2)
+cb.execute("__castEnd('done', __g); __settings.castBarHeight:SetValue(11)")
+run(cb, 3)
+check(cb.eval("__box()") == "0,0,0,-12", f"the game's height: the game's own box back ({cb.eval('__box()')})")
+check(not cb.eval("__pu().tall:IsShown()") and cb.eval("__b().live") and cb.eval("__cb.Spark:GetAlpha()") == 1
+      and not cb.eval("__tb2().live"),
+      "back at the game's height: ours hidden, the game's bar and spark as they were")
+# Secret arguments, as Forever may give a unit's casts: never compared.
+cb.execute("__g = __cast('cast', 1)")
+run(cb, 0.05)
+cb.execute("__b().liquid.energy = 0; __fire('UNIT_SPELLCAST_SUCCEEDED', 'player', __secret(), 6)")
+check(cb.eval("__b().liquid.energy") > 0, "a secret cast GUID: taken as the cast's own, not compared")
+run(cb, 1.5)
+cb.execute("""__g = __cast('channel', 1)
+    __fire('UNIT_SPELLCAST_CHANNEL_STOP', 'player', __secret(), 7, __secret())""")
+check(cb.eval("__theme()") == "Crimson", "a channel stopped by a secret interrupter: red")
+run(cb, 1.5)
+cb.execute("__settings.castBar:SetValue(false)")
+cb.execute("__g = __cast('cast', 1)")
+run(cb, 0.1)
+check(not cb.eval("__b().live") and cb.eval("__cb.fill.alpha") == 1
+      and not cb.eval("__ns.CastBar.events.events.UNIT_SPELLCAST_START"),
+      "Cast Bar off: the game's own cast bar, and no cast events listened to")
+cb.execute("__settings.castBar:SetValue(true)")
+run(cb, 0.1)
+check(cb.eval("__b().live") and cb.eval("__cb.fill.alpha") == 0 and cb.eval("__ns.CastBar.events.events.UNIT_SPELLCAST_START"),
+      "and on again")
+# The colours: Game Colour is the game's for each cast type; a theme picked for one shows on that type only.
+run(cb, 1.5)
+cb.execute("__settings.castChannelColor:SetValue('frost'); __g = __cast('cast', 1)")
+run(cb, 0.1)
+check(cb.eval("__theme()") == "Spellfire", "a channel's colour picked: a cast still Game Colour (gold)")
+cb.execute("__castEnd('interrupted', __g)")
+run(cb, 1.5)
+cb.execute("__g = __cast('channel', 1)")
+run(cb, 0.1)
+check(cb.eval("__theme()") == cb.eval("__ns.Themes.Get('frost').name"), "a channel in the colour picked for channels")
+cb.execute("__ns.Core.Try('castChannelColor', 'fire')")
+check(cb.eval("__theme()") == cb.eval("__ns.Themes.Get('fire').name"), "a colour tried in the editor shows on it at once")
+cb.execute("__ns.Core.Try(nil); __settings.castChannelColor:SetValue('game')")
+check(cb.eval("__theme()") == "Emerald", "Game Colour again: green")
+cb.execute("SlashCmdList.SMOOTHANIMATEDBARS('off')")
+check(not cb.eval("__ns.Core.db.castBar") and not cb.eval("__b().live"), "/sab off turns the cast bar's liquid off too")
+cb.execute("SlashCmdList.SMOOTHANIMATEDBARS('on')")
+check(cb.eval("__ns.Core.db.castBar") and cb.eval("__b().live"), "and /sab on back on")
+# The target's and focus's cast bars, under their frames: the same liquid, told apart by unit.
+cb.execute("""__tb, __fb = TargetFrameSpellBar, FocusFrameSpellBar
+    function __st(bar) return __ns.Bars.stateOf[bar] end
+    function __tname(bar) return __st(bar).liquid.theme.name end""")
+run(cb, 2)
+check(cb.eval("__st(__tb) ~= nil and __st(__tb).live and __st(__fb) ~= nil and __st(__fb).live")
+      and cb.eval("__st(__tb).liquid.body.layer") == "BORDER",
+      "the target's and focus's cast bars get the liquid too, under their own border and spark")
+cb.execute("__settings.castChannelColor:SetValue('game'); __mine = __theme(); __tg = __cast('channel', 2, 'target')")
+run(cb, 0.1)
+check(cb.eval("__tname(__tb)") == "Emerald" and cb.eval("__theme() == __mine"),
+      "the target channelling: its bar green, yours untouched")
+same = True
+for _ in range(10):
+    run(cb, 1 / 60)
+    same = same and cb.eval("__st(__tb).proxy.value == __tb.value")
+check(same, "fed every frame, as yours")
+cb.execute("__castEnd('channel interrupted', __tg, 'target')")
+check(cb.eval("__tname(__tb)") == "Crimson", "kicked: red")
+run(cb, 3)
+cb.execute("__fg = __cast('cast', 1, 'focus')")
+run(cb, 0.1)
+cb.execute("__castEnd('interrupted', __fg, 'focus')")
+check(cb.eval("__tname(__fb)") == "Crimson" and cb.eval("__tname(__tb)") == "Spellfire", "the focus's interrupted, on its own bar")
+run(cb, 3)
+# A new target already casting: looked up as the game's bar does, a secret name never compared.
+cb.execute("__casting.target = { kind = 'channel', name = __secret() }; __fire('PLAYER_TARGET_CHANGED')")
+check(cb.eval("__tname(__tb)") == "Emerald" and cb.eval("__ns.CastBar.BY_UNIT.target.going") == "channel",
+      "a new target already channelling (its spell's name secret): green")
+cb.execute("__casting.target = nil; __fire('PLAYER_TARGET_CHANGED')")
+check(cb.eval("__tname(__tb)") == "Spellfire" and cb.eval("__ns.CastBar.BY_UNIT.target.going") is None,
+      "a new target casting nothing: back to a cast's colour, nothing going")
+cb.execute("__casting.target = { kind = 'cast', name = 'Frostbolt' }; __fire('PLAYER_TARGET_CHANGED')")
+cb.execute("__st(__tb).sight = 'shown'; __st(__tb).liquid.energy = 0; __fire('UNIT_SPELLCAST_SUCCEEDED', 'target', 'Cast-99', 9)")
+check(cb.eval("__st(__tb).liquid.energy") > 0, "its cast, met mid-way, splashes as it lands (its GUID unknown)")
+cb.execute("__casting.target = nil")
+# Met mid-cast with its castID known (UnitCastingInfo's seventh return): another spell of its succeeding is not its end.
+cb.execute("__casting.target = { kind = 'cast', name = 'Frostbolt', guid = 'Cast-77' }; __fire('PLAYER_TARGET_CHANGED')")
+cb.execute("__st(__tb).sight = 'shown'; __st(__tb).liquid.energy = 0; __fire('UNIT_SPELLCAST_SUCCEEDED', 'target', 'Cast-78', 9)")
+check(cb.eval("__st(__tb).liquid.energy") == 0 and cb.eval("__ns.CastBar.BY_UNIT.target.going") == "cast",
+      "a new target met mid-cast: its castID read, an instant spell of its succeeding is not the cast's end")
+cb.execute("__fire('UNIT_SPELLCAST_SUCCEEDED', 'target', 'Cast-77', 9)")
+check(cb.eval("__st(__tb).liquid.energy") > 0, "its own completion splashes")
+# Its castID secret: never compared, any success counts as the cast's.
+cb.execute("__casting.target = { kind = 'cast', name = 'Frostbolt', guid = __secret('Cast-55') }; __fire('PLAYER_TARGET_CHANGED')")
+cb.execute("__st(__tb).sight = 'shown'; __st(__tb).liquid.energy = 0; __fire('UNIT_SPELLCAST_SUCCEEDED', 'target', 'Cast-56', 9)")
+check(cb.eval("__st(__tb).liquid.energy") > 0, "a cast met mid-way with a secret castID: its success taken as its own")
+# A trade skill met mid-way on the target: its bar shows none, so no crafting look.
+cb.execute("__casting.target = { kind = 'cast', name = 'Copper Bar', trade = true }; __fire('PLAYER_TARGET_CHANGED')")
+check(cb.eval("__ns.CastBar.BY_UNIT.target.kind") == "cast", "a new target met mid-craft: a cast's look, not crafting")
+cb.execute("__casting.target = nil; __fire('PLAYER_TARGET_CHANGED')")
+# The focus is looked up too when it changes.
+cb.execute("__casting.focus = { kind = 'channel', name = 'Drain Life' }; __fire('PLAYER_FOCUS_CHANGED')")
+check(cb.eval("__tname(__fb)") == "Emerald" and cb.eval("__ns.CastBar.BY_UNIT.focus.going") == "channel",
+      "a new focus already channelling: green")
+cb.execute("__casting.focus = nil; __fire('PLAYER_FOCUS_CHANGED')")
+run(cb, 3)
+# Turned off mid-channel and on again with nothing going: the look follows, though recolouring waits while it is off.
+cb.execute("__tg = __cast('channel', 2, 'target')")
+run(cb, 0.1)
+check(cb.eval("__tname(__tb)") == "Emerald", "the target channelling: green")
+cb.execute("__settings.targetCastBar:SetValue(false)")
+run(cb, 0.1)
+cb.execute("__castEnd('channel done', __tg, 'target'); __settings.targetCastBar:SetValue(true)")
+run(cb, 0.1)
+check(cb.eval("__tname(__tb)") == "Spellfire", "turned off, the channel ending meanwhile, on again: a cast's look")
+cb.execute("__tg = __cast('cast', 1, 'target')")
+run(cb, 0.1)
+check(cb.eval("__tname(__tb)") == "Spellfire", "and its next cast gold")
+cb.execute("__castEnd('done', __tg, 'target')")
+run(cb, 3)
+# Class Color where the unit has none (a mob, Mob's Class off): the cast type's own look, not its power colour.
+cb.execute("__settings.mobClassColor:SetValue('game'); __settings.castColor:SetValue('class'); __settings.castChannelColor:SetValue('class')")
+cb.execute("__tg = __cast('cast', 1, 'target')")
+run(cb, 0.1)
+check(cb.eval("__tname(__tb)") == "Spellfire", "Class Color on a mob's cast: the cast's own look (Spellfire)")
+cb.execute("__castEnd('done', __tg, 'target'); __tg = __cast('channel', 1, 'target')")
+run(cb, 0.1)
+check(cb.eval("__tname(__tb)") == "Emerald", "and a channel's (Emerald), following the cast type")
+cb.execute("""__castEnd('channel done', __tg, 'target'); __settings.castColor:SetValue('game')
+    __settings.castChannelColor:SetValue('game'); __settings.mobClassColor:SetValue('reaction')""")
+run(cb, 3)
+# Your own bar turned on mid-channel (or a /reload): its cast looked up, green, its build up running the right way.
+cb.execute("__settings.castBar:SetValue(false)")
+run(cb, 0.1)
+cb.execute("__g = __cast('channel', 3)")
+run(cb, 0.3)
+cb.execute("__settings.castBar:SetValue(true)")
+run(cb, 0.2)
+check(cb.eval("__theme()") == "Emerald" and cb.eval("__ns.CastBar.BY_UNIT.player.going") == "channel"
+      and cb.eval("__b().liquid.ambientGain") < 0.2,
+      f"your cast bar turned on mid-channel: green, its particles building as it runs out ({cb.eval('__b().liquid.ambientGain'):.2f})")
+cb.execute("__castEnd('channel done', __g)")
+run(cb, 3)
+# Effects: every cast bar takes the ones set on the Casts card (the player's cast bar's own).
+cb.execute("__ns.Core.SetEffect('castBar', 'bubbles', false)")
+check(cb.eval("__st(__tb).opts.bubbles") is False and cb.eval("__b().opts.bubbles") is False,
+      "the Casts card's own effects reach the target's and focus's cast bars too")
+cb.execute("__ns.Core.ClearEffects('castBar')")
+cb.execute("__settings.targetCastBar:SetValue(false)")
+run(cb, 0.1)
+check(not cb.eval("__st(__tb).live") and cb.eval("__b().live") and cb.eval("__st(__fb).live")
+      and not cb.eval("__ns.CastBar.BY_UNIT.target.events.events.UNIT_SPELLCAST_START")
+      and not cb.eval("__ns.CastBar.BY_UNIT.target.events.events.PLAYER_TARGET_CHANGED"),
+      "Your Target's Cast Bar off: only it back to the game's, and its events no longer listened to")
+cb.execute("__settings.targetCastBar:SetValue(true)")
+run(cb, 0.1)
+check(cb.eval("__st(__tb).live"), "and on again")
+
+# The editor: a Cast Bar frame on the screen, its cards, and an example playing the open card's kind of cast.
+cb.execute("function __click(b) b.scripts.OnClick(b) end; __ns.Editor.Open('cast'); __pg = __ns.Editor.State().ui.pages.cast; __ex = __ns.Editor.State().ui.examples.cast")
+run(cb, 0.2)
+check(cb.eval("#__pg.cards") == 4 and not cb.eval("__pg.cards[1].check.shown") and cb.eval("__pg.cards[1].tabs.effects ~= nil")
+      and cb.eval("next(__pg.cards[2].tabs)") is None
+      and cb.eval("__pg.rows.castBar ~= nil and __pg.rows.targetCastBar ~= nil and __pg.rows.focusCastBar ~= nil")
+      and cb.eval("__pg.items[1] == __pg.rows.castBar"),
+      "the editor's Cast Bar: an on/off for yours, your target's and your focus's first, then Casts with the effects, "
+      "Channels, Crafting and Interrupted with only their colour")
+check(cb.eval("__ns.Editor.State().ui.hots.cast.shown") and cb.eval("__ex ~= nil and __ex:GetScale()") == 0.9,
+      "a Cast Bar example on the screen, with its spot to click")
+check(cb.eval("__ex.castKind") == "cast", "the open card's kind (Casts) plays on it")
+cb.execute("__click(__pg.cards[2].header)")
+run(cb, 0.3)
+check(cb.eval("__ex.castKind") == "channel" and cb.eval("__ns.Bars.stateOf[__ex.bar].liquid.theme.name") == "Emerald",
+      "Channels opened: the example plays a channel, in its colour")
+cb.execute("__click(__pg.cards[2].colour.tiles.frost)")
+run(cb, 0.1)
+check(cb.eval("__ns.Core.db.castChannelColor") == "frost"
+      and cb.eval("__ns.Bars.stateOf[__ex.bar].liquid.theme.name") == cb.eval("__ns.Themes.Get('frost').name")
+      and cb.eval("__pg.cards[2].summary.text") == cb.eval("__ns.Themes.Get('frost').name"),
+      "a tile picked: saved, on the example, and named on the card")
+cb.execute("__click(__pg.cards[3].header)")
+run(cb, 1.0)
+check(cb.eval("__ex.castKind") == "craft" and cb.eval("__ns.Bars.stateOf[__ex.bar].liquid.theme.name") == "Artisan",
+      "Crafting opened: the example plays a craft, in its colour (Artisan)")
+cb.execute("__click(__pg.cards[4].header)")
+run(cb, 1.0)
+check(cb.eval("__ex.castKind") == "interrupted", "Interrupted opened: a cast cut short plays")
+cb.execute("__pg.open = nil; __ns.Editor.Refresh()")
+run(cb, 6)
+check(cb.eval("__ex.castKind") in ("cast", "channel", "craft", "interrupted"), "none open: every kind in turn")
+cb.execute("__settings.castBar:SetValue(false)")
+check(not cb.eval("__pg.cards[2].summary.text").startswith("Off"),
+      "your cast bar off, your target's on: the colours still there to change")
+run(cb, 0.1)
+check(cb.eval("__ns.Bars.stateOf[__ex.bar].live"), "and the example still shows them in its liquid")
+# Your cast bar's height: a slider on the page, the example's bar following it, grown up from its text box.
+check(cb.eval("__pg.sliders.castBarHeight ~= nil"), "a Cast Bar Height slider on the Cast Bar page")
+cb.execute("__pg.sliders.castBarHeight.slider:SetValue(24)")
+run(cb, 0.1)
+check(cb.eval("__ns.Core.db.castBarHeight") == 24 and cb.eval("__ex.bar.h") == 24 and cb.eval("__ex.h") == 36,
+      "set to 24: saved, and the example's bar 24 high over its text box")
+cb.execute("__pg.sliders.castBarHeight.slider:SetValue(11)")
+run(cb, 0.1)
+check(cb.eval("__ex.bar.h") == 11, "back to the game's 11")
+# Channels open, then another frame's page: the example goes back to every kind in turn, not channels alone.
+cb.execute("__pg.open = nil; __click(__pg.cards[2].header)")
+run(cb, 0.3)
+cb.execute("__ns.Editor.Open('player')")
+kinds = set()
+for _ in range(40):  # an example not being edited plays at a third of its speed (Preview.SetActive)
+    run(cb, 0.5)
+    kinds.add(cb.eval("__ex.castKind"))
+check(len(kinds) > 1, f"Channels open, then the Player page: the cast example plays every kind again ({sorted(kinds)})")
+cb.execute("__ns.Editor.Open('cast')")
+cb.execute("__settings.targetCastBar:SetValue(false); __settings.focusCastBar:SetValue(false)")
+check(cb.eval("__pg.cards[2].summary.text").startswith("Off"), "all three off: off")
+cb.execute("""for _, k in ipairs({ 'castBar', 'targetCastBar', 'focusCastBar' }) do __settings[k]:SetValue(true) end
+    __settings.castChannelColor:SetValue('game'); __ns.Editor.Close()""")
+check(not any("Error" in m for m in chat(cb)), "no errors")
+
+print("== our options in Edit Mode's dialog (EditModePanel.lua)")
+# The game's dialog as Forever's (Blizzard_EditMode/Shared/EditModeDialogs.lua): UpdateDialog runs its four steps in
+# this order, and its size step lays the box out round every shown child that does not opt out (ResizeLayoutMixin), by
+# reading the children's Lua fields. The frames carry their system and index as the game's XML gives them; the Party
+# frame answers its Raid-Style Party Frames setting.
+EDIT_MODE = """
+    Enum.EditModeSystem = { UnitFrame = 3, CastBar = 2, PersonalResourceDisplay = 21 }
+    Enum.EditModeUnitFrameSystemIndices = { Player = 1, Target = 2, Focus = 3, Party = 4, Raid = 5, Boss = 6, Arena = 7,
+                                            Pet = 8 }
+    Enum.EditModeUnitFrameSetting = { UseRaidStylePartyFrames = 5 }
+    local function sys(f, index) f.system, f.systemIndex = 3, Enum.EditModeUnitFrameSystemIndices[index] end
+    sys(PlayerFrame, 'Player'); sys(TargetFrame, 'Target'); sys(FocusFrame, 'Focus'); sys(PetFrame, 'Pet')
+    sys(PartyFrame, 'Party')
+    PersonalResourceDisplayFrame.system = Enum.EditModeSystem.PersonalResourceDisplay
+    PlayerCastingBarFrame.system = Enum.EditModeSystem.CastBar
+    CompactRaidFrameContainer = CreateFrame('Frame', 'CompactRaidFrameContainer', UIParent)
+    sys(CompactRaidFrameContainer, 'Raid')
+    __boss = CreateFrame('Frame', nil, UIParent); sys(__boss, 'Boss')
+    __raidStyle = false
+    function PartyFrame:GetSettingValueBool(setting)
+        assert(setting == Enum.EditModeUnitFrameSetting.UseRaidStylePartyFrames)
+        return __raidStyle
+    end
+    local d = CreateFrame('Frame', 'EditModeSystemSettingsDialog', UIParent)
+    d.Buttons = CreateFrame('Frame', nil, d)
+    d.steps = {}
+    function d:UpdateSettings(s) table.insert(self.steps, 'settings') end
+    function d:UpdateButtons(s) table.insert(self.steps, 'buttons') end
+    function d:UpdateExtraButtons(s) table.insert(self.steps, 'extra') end
+    function d:UpdateSizeAndAnchors(s)
+        table.insert(self.steps, 'size')
+        if s ~= self.attachedToSystem then return end
+        self.laidOut = {}
+        for _, c in ipairs({ self:GetChildren() }) do
+            if c:IsShown() and not c.ignoreInLayout and not c.IsLayoutFrame then table.insert(self.laidOut, c) end
+        end
+    end
+    function d:UpdateDialog(s)
+        self:UpdateSettings(s); self:UpdateButtons(s); self:UpdateExtraButtons(s); self:UpdateSizeAndAnchors(s)
+    end
+    function d:AttachToSystemFrame(s) self.attachedToSystem = s; self:UpdateDialog(s); self:Show() end
+"""
+em = session(setup=EDIT_MODE)
+em.execute("""
+    function __keys(t) local k = {} for key, v in pairs(t) do k[key] = v end return k end
+    -- The dialog's keys that changed, but for what its own code above writes; "" for none.
+    local OWN = { steps = true, laidOut = true, attachedToSystem = true }
+    function __changed(a, b)
+        local out = {}
+        for key, v in pairs(b) do if a[key] ~= v and not OWN[key] then out[#out + 1] = tostring(key) end end
+        for key in pairs(a) do if b[key] == nil and not OWN[key] then out[#out + 1] = tostring(key) end end
+        table.sort(out)
+        return table.concat(out, ',')
+    end
+    __dlg = EditModeSystemSettingsDialog
+    __before = __keys(__dlg)
+    function __laid(f) for _, c in ipairs(__dlg.laidOut or {}) do if c == f then return true end end return false end
+    -- The panels laid out in the box: which, by id.
+    function __laidIds()
+        local t = {}
+        for id, P in pairs(__ns.EditMode.State().panels) do if __laid(P.frame) then t[#t + 1] = id end end
+        table.sort(t)
+        return table.concat(t, ',')
+    end
+    function __P(id) return __ns.EditMode.State().panels[id] end
+    function __click(b) b.scripts.OnClick(b) end
+    function __clean(f)
+        return f.ignoreInLayout == nil and f.includeInLayout == nil and f.layoutIndex == nil
+            and f.includeAsLayoutChildWhenHidden == nil and f.IsLayoutFrame == nil and f.Layout == nil
+    end
+""")
+check(em.eval("__ns.EditMode.State().installed") and em.eval("next(__ns.EditMode.State().panels)") is None,
+      "hooked at load, no panel built until a frame of ours is picked")
+em.execute("__dlg:AttachToSystemFrame(__boss)")
+check(em.eval("next(__ns.EditMode.State().panels)") is None and em.eval("__ns.EditMode.State().current") is None,
+      "nothing on a frame we do not cover (Boss)")
+# Each frame of ours: the panel built from the editor's own description of it, alone in the box.
+FRAME_CASES = [("PlayerFrame", "player", "playerHealth,playerPower", 2, 2),
+               ("TargetFrame", "target", "targetHealth,targetPower,totHealth,totPower", 4, 2),
+               ("FocusFrame", "focus", "focusHealth,focusPower,totHealth,totPower", 4, 2),
+               ("PetFrame", "pet", "petHealth,petPower", 2, 2),
+               ("PartyFrame", "party", "partyHealth,partyPower", 2, 2),
+               ("CompactRaidFrameContainer", "raid", "raidHealth,raidPower", 2, 0),
+               ("PersonalResourceDisplayFrame", "prd", "prdHealth,prdPower", 2, 0),
+               ("PlayerCastingBarFrame", "cast", "", 4, 1)]
+for gf, fid, keys, swatches, sliders in FRAME_CASES:
+    em.execute(f"__dlg:AttachToSystemFrame({gf})")
+    got = em.eval(f"(function() local t = {{}} for k in pairs(__P('{fid}').checks) do t[#t + 1] = k end"
+                  " table.sort(t) return table.concat(t, ',') end)()")
+    ok = (em.eval("__ns.EditMode.State().current") == fid and em.eval("__laidIds()") == fid
+          and em.eval(f"__P('{fid}').frame:GetParent() == __dlg and __clean(__P('{fid}').frame)")
+          and got == ",".join(sorted(keys.split(","))) and em.eval(f"#__P('{fid}').swatches") == swatches
+          and em.eval(f"#__P('{fid}').sliders") == sliders)
+    check(ok, f"{gf}: its panel alone in the box ({got}, {swatches} colours, {sliders} heights), "
+              "with none of the fields the game's layout reads")
+check(em.eval("__changed(__before, __keys(__dlg))") == "", "nothing written on the dialog")
+check(em.eval("__P('focus').frame:GetHeight()") == em.eval("__P('target').frame:GetHeight()") - 32
+      and em.eval("__P('focus').swatches[3].bar.on") == "totHealth",
+      "Focus's with its target of target too (the same settings as Target's), without Grey When Tagged")
+check(em.eval("__P('player').frame:GetHeight()") < em.eval("__P('target').frame:GetHeight()")
+      and em.eval("__P('raid').frame:GetHeight()") < em.eval("__P('player').frame:GetHeight()"),
+      "each panel as tall as its own options (Target's with its targets of target, Raid's without heights)")
+em.execute("__raidStyle = true; __dlg:AttachToSystemFrame(PartyFrame)")
+check(em.eval("__ns.EditMode.State().current") == "raid" and em.eval("__laidIds()") == "raid",
+      "Party Frames with Raid-Style Party Frames on: the Raid options, as our raid settings colour them")
+em.execute("__raidStyle = false; __dlg:AttachToSystemFrame(PartyFrame)")
+check(em.eval("__ns.EditMode.State().current") == "party", "and the Party options again with it off")
+em.execute("__dlg:AttachToSystemFrame(__boss)")
+check(em.eval("__laidIds()") == "" and em.eval("__ns.EditMode.State().current") is None,
+      "on a frame we do not cover, every panel hidden and out of the layout")
+
+# The player's panel in full.
+em.execute("__dlg:AttachToSystemFrame(PlayerFrame); __ui = __P('player')")
+check(em.eval("__ui.sliders[1].label.h") == 32 and em.eval("__ui.sliders[1].label.justifyV") == "MIDDLE",
+      "its labels a row tall and centred, as the game's rows', so a wrapped one stays in its row")
+check(em.eval("__ui.checks.playerHealth.checked") is True and em.eval("__ui.sliders[1].slider.value") == 20
+      and em.eval("__ui.sliders[1].label.text") == "Health Height",
+      "its controls show the settings: Health Liquid on, Health Height the game's 20")
+em.execute("__click(__ui.checks.playerHealth)")
+check(em.eval("__ns.Core.db.playerHealth") is False and em.eval("__settings.playerHealth:GetValue()") is False
+      and em.eval("__ui.checks.playerHealth.checked") is False,
+      "Health Liquid off: saved through the game's registered setting")
+em.execute("__click(__ui.checks.playerHealth); __ui.sliders[1].slider:SetValue(27.4)")
+check(em.eval("__ns.Core.db.playerHealthHeight") == 27 and em.eval("__ui.sliders[1].value.text") == "27",
+      "Health Height: a value between steps lands on one, and is saved")
+check(em.eval("__ui.sliders[2].spec.max") == 20 and em.eval("__ui.sliders[1].spec.max") == 40,
+      "the heights' ranges are the editor's")
+em.execute("__settings.playerHealthHeight:SetValue(20); __settings.playerPower:SetValue(false)")
+check(em.eval("__ui.sliders[1].slider.value") == 20 and em.eval("__ui.checks.playerPower.checked") is False,
+      "changed elsewhere while it is open (the editor beside it): it follows")
+em.execute("__settings.playerPower:SetValue(true); __click(__ui.more)")
+check(em.eval("SmoothAnimatedBarsEditor.shown") and em.eval("__ns.Editor.State().section") == "player"
+      and (em.eval("SmoothAnimatedBarsEditor.raised") or 0) > 0,
+      "More Options opens the editor at Player, raised over the dialog")
+em.execute("SmoothAnimatedBarsEditor:Hide()")
+
+# The colours: a swatch for each bar, that opens the editor's Colour tab in a flyout beside the dialog.
+em.execute("__hs = __ui.swatches[1]; __ps = __ui.swatches[2]")
+check(em.eval("__hs.bar.color") == "healthColor" and em.eval("__hs.text.text") == "Game Colour"
+      and em.eval("__ps.bar.color") == "powerColor", "Health and Power Colour swatches, showing the game's colour")
+em.execute("__click(__hs.box); __fly = __ns.EditMode.State().fly; __hp = __fly.panes['player:1']")
+check(em.eval("__fly.frame.shown and __fly.title.text") == "Health Colour" and em.eval("__hp.shown")
+      and em.eval("__hp.tiles.fire ~= nil and __hp.tiles.game ~= nil and __hp.add ~= nil"),
+      "a click opens the editor's Colour tab for it beside the dialog: its tiles, Yours and its + tile")
+check(em.eval("__fly.frame:GetParent() == UIParent and not __laid(__fly.frame)"),
+      "the flyout is no child of the dialog, so the game's layout never counts it")
+check(em.eval("__hs.edges[1].color[2]") > 0.8, "its swatch outlined in gold while open")
+em.execute("__hp.tiles.fire.scripts.OnEnter(__hp.tiles.fire)")
+check(em.eval("__ns.Core.ColorChoice('player', 'health')") == "fire" and em.eval("__ns.Core.db.healthColor") == "game"
+      and "Trying" in em.eval("__hp.trying.text"), "the mouse on a tile tries it on the bar, as in the editor")
+em.execute("__hp.tiles.fire.scripts.OnLeave(__hp.tiles.fire)")
+check(em.eval("__ns.Core.ColorChoice('player', 'health')") == "game", "and lets it go as it leaves")
+em.execute("__hp.tiles.fire.scripts.OnEnter(__hp.tiles.fire); __click(__hp.tiles.fire)")
+check(em.eval("__ns.Core.db.healthColor") == "fire" and em.eval("__settings.healthColor:GetValue()") == "fire"
+      and em.eval("__hs.text.text") == em.eval("__ns.Themes.Get('fire').name") and em.eval("__hp.tiles.fire.picked"),
+      "a click picks it, through the registered setting: the tile outlined, the swatch named")
+check(em.eval("__hs.box.tileH == 22 and __hs.box.swatch ~= nil and __hs.box.vein.file ~= nil and __hs.box.glow.h") == 22
+      and em.eval("__hs.box.particle") == em.eval("__hp.tiles.fire.particle"),
+      "the swatch is painted as the tiles are, the liquid's layers at its own size, Fire's sparks too")
+em.execute("__click(__ps.box)")
+check(em.eval("__fly.title.text") == "Power Colour" and em.eval("__fly.panes['player:2'].shown")
+      and not em.eval("__hp.shown"), "Power Colour's swatch shows the power bar's tiles in its place")
+em.execute("__click(__ps.box)")
+check(not em.eval("__fly.frame.shown"), "and a second click closes them")
+em.execute("__click(__hs.box); __hp.tiles.frost.scripts.OnEnter(__hp.tiles.frost); __dlg:Hide()")
+check(not em.eval("__fly.frame.shown") and em.eval("__ns.Core.ColorChoice('player', 'health')") == "fire",
+      "Edit Mode closed: the flyout goes, and a tile still tried is let go")
+em.execute("__dlg:AttachToSystemFrame(PlayerFrame); __click(__hs.box); __dlg:AttachToSystemFrame(TargetFrame)")
+check(not em.eval("__fly.frame.shown"), "another frame picked: it goes too")
+em.execute("__dlg:AttachToSystemFrame(PlayerFrame); __click(__hs.box); __click(__hp.add)")
+check(em.eval("SmoothAnimatedBarsEditor.shown") and em.eval("__ns.Editor.State().section") == "themes"
+      and em.eval("#__ns.Themes.custom") == 1, "+ makes a theme of the player's in the editor, at Themes")
+# The editor already open behind the dialog: + brings it to the front.
+em.execute("__r0 = SmoothAnimatedBarsEditor.raised or 0; __click(__hp.add)")
+check((em.eval("SmoothAnimatedBarsEditor.raised") or 0) > em.eval("__r0") and em.eval("#__ns.Themes.custom") == 2,
+      "+ with the editor already open behind the dialog: a new theme, the editor raised to show it")
+em.execute("__ns.Core.DeleteTheme(__ns.Themes.custom[2])")
+em.execute("__user = __ns.Themes.custom[1]; SmoothAnimatedBarsEditor:Hide(); __ns.EditMode.Refresh()")
+check(em.eval("__hp.tiles[__user] ~= nil and __hp.tiles[__user].shown"), "and it is a tile under Yours")
+em.execute("__click(__hp.tiles[__user])")
+check(em.eval("__ns.Core.db.healthColor") == em.eval("__user"), "picked from there")
+# A tile of the editor's own under the mouse as Edit Mode closes: its trial is the editor's, and stays.
+em.execute("""__ns.Editor.Open('player'); __dlg:AttachToSystemFrame(PlayerFrame); __click(__hs.box)
+    __et = __ns.Editor.State().ui.pages.player.cards[2].colour.tiles.arcane
+    __et.scripts.OnEnter(__et); __dlg:Hide()""")
+check(em.eval("__ns.Core.ColorChoice('player', 'power')") == "arcane" and em.eval("__ns.Editor.trying") is not None,
+      "closing never lets go of a trial an editor tile made")
+em.execute("__et.scripts.OnLeave(__et); SmoothAnimatedBarsEditor:Hide(); __settings.healthColor:SetValue('game')")
+# A tile hovered in the flyout while the colour changes from elsewhere: the editor's pane still names the new colour.
+em.execute("""__ns.Editor.Open('player'); __dlg:AttachToSystemFrame(PlayerFrame); __click(__hs.box)
+    __hp.tiles.frost.scripts.OnEnter(__hp.tiles.frost); __settings.healthColor:SetValue('fire')""")
+check(em.eval("__ns.Editor.State().ui.pages.player.cards[1].colour.trying.text") == em.eval("__ns.Themes.Get('fire').name")
+      and "Trying" in em.eval("__hp.trying.text"),
+      "a tile tried in the flyout leaves the editor's pane naming what is picked, and its own saying what is tried")
+em.execute("""__hp.tiles.frost.scripts.OnLeave(__hp.tiles.frost); SmoothAnimatedBarsEditor:Hide()
+    __settings.healthColor:SetValue('game'); __dlg:Hide()""")
+check(em.eval("__ns.EditMode.State().current") is None, "closed, no panel is refreshed any longer")
+# The swatch keeps the saved colour while a tile is tried, even through an update of the dialog in between.
+em.execute("""__dlg:AttachToSystemFrame(PlayerFrame); __click(__hs.box)
+    __hp.tiles.frost.scripts.OnEnter(__hp.tiles.frost); __dlg:UpdateDialog(PlayerFrame)
+    __hp.tiles.frost.scripts.OnLeave(__hp.tiles.frost)""")
+check(em.eval("__hs.text.text") == "Game Colour" and em.eval("__hs.box.particle")
+      == em.eval("__hp.tiles.game.particle"), "a tile tried never sticks on the swatch")
+# Clicking the tile already picked, the editor closed: the pane says what is picked again, not what was tried.
+em.execute("__hp.tiles.game.scripts.OnEnter(__hp.tiles.game); __click(__hp.tiles.game)")
+check(em.eval("__hp.trying.text") == "Game Colour", "the picked tile clicked again: the pane names it, not a trial")
+em.execute("__settings.playerHealth:SetValue(false)")
+check(em.eval("__hs.box.alpha") < 1 and em.eval("__ps.box.alpha") == 1, "a bar's swatch dimmed while its liquid is off")
+em.execute("__settings.playerHealth:SetValue(true); __dlg:Hide()")
+
+# The target's panel: its colours follow the player's by default, its targets of target under it, Grey When Tagged.
+em.execute("__dlg:AttachToSystemFrame(TargetFrame); __tp = __P('target')")
+check(em.eval("__tp.swatches[1].text.text") == "Same as Yours" and em.eval("__tp.swatches[3].bar.on") == "totHealth"
+      and em.eval("__tp.swatches[3].text.text") == "Same as Target",
+      "Target's colours read Same as Yours, its targets of target's Same as Target, as the editor names them")
+em.execute("__settings.healthColor:SetValue('frost')")
+check(em.eval("""(function()
+          local t = CreateFrame('Button', nil, UIParent); t:SetSize(40, 20)
+          __ns.Editor.PaintTile(t, 'frost', 'target', 'health')
+          local w = __tp.swatches[1].box
+          return t.particle ~= nil and w.particle == t.particle and w.wisps.file == t.wisps.file
+      end)()""") and em.eval("__tp.swatches[1].text.text") == "Same as Yours",
+      "following, it shows the colour it follows (Frost's, once yours is Frost)")
+em.execute("__click(__tp.swatches[1].box); __tpane = __fly.panes['target:1']")
+check(em.eval("__fly.title.text") == "Health Colour" and em.eval("__tpane.follow ~= nil and __tpane.follow.checked"),
+      "its tiles with the editor's Follow your health colour")
+em.execute("__click(__tpane.tiles.fire)")
+check(em.eval("__ns.Core.db.targetHealthColor") == "same", "following, its tiles wait, as the editor's")
+em.execute("__click(__tpane.follow)")
+check(em.eval("__ns.Core.db.targetHealthColor") == "frost" and not em.eval("__tpane.follow.checked"),
+      "Follow unticked: it keeps what it showed, now its own")
+em.execute("__click(__tpane.tiles.fire)")
+check(em.eval("__ns.Core.db.targetHealthColor") == "fire" and em.eval("__ns.Core.db.healthColor") == "frost"
+      and em.eval("__tp.swatches[1].text.text") == em.eval("__ns.Themes.Get('fire').name"),
+      "a tile picked there is the target's own")
+em.execute("__click(__tp.swatches[3].box)")
+check(em.eval("__fly.title.text") == "Target of Target Health Colour" and em.eval("__fly.title:GetNumPoints()") == 2,
+      "its targets of target's titled so, between the flyout's sides clear of its close button")
+em.execute("__settings.targetHealthColor:SetValue('same'); __settings.healthColor:SetValue('game')")
+em.execute("__tapped = __tp.rows[1]")
+check(em.eval("__tapped.spec.key") == "targetTapped" and em.eval("__tapped.button.checked") is True
+      and em.eval("__tapped.button:IsEnabled()"), "Grey When Tagged by Others, on")
+em.execute("__settings.targetHealth:SetValue(false)")
+check(not em.eval("__tapped.button:IsEnabled()") and em.eval("__tapped.label.alpha") < 1,
+      "greyed while the target's health liquid is off, as the editor hides it then")
+em.execute("__settings.targetHealth:SetValue(true); __click(__tp.more)")
+check(em.eval("__ns.Editor.State().section") == "target", "its More Options opens the editor at Target")
+em.execute("SmoothAnimatedBarsEditor:Hide(); __dlg:AttachToSystemFrame(CompactRaidFrameContainer)")
+check(em.eval("__P('raid').swatches[1].text.text") == "Game Colour", "Raid's colours, the raid frames' own by default")
+# The cast bar's: one Cast Bar Liquid check, a colour for each cast type, Game Colour painted the game's for each.
+em.execute("__dlg:AttachToSystemFrame(PlayerCastingBarFrame); __cp = __P('cast')")
+check(em.eval("#__cp.rows") == 3 and em.eval("__cp.rows[1].spec.key") == "castBar"
+      and em.eval("__cp.rows[2].spec.key") == "targetCastBar" and em.eval("__cp.swatches[2].text.text") == "Game Colour"
+      and em.eval("__cp.swatches[1].box.swatch ~= nil"),
+      "the cast bar's: yours, your target's and your focus's on/off, Casts, Channels, Crafting and Interrupted, each Game "
+      "Colour")
+em.execute("""__t = CreateFrame('Button', nil, UIParent); __t:SetSize(40, 20)
+    __ns.Editor.PaintTile(__t, 'emerald', 'cast', 'channel')""")
+check(em.eval("__cp.swatches[2].box.wisps.file == __t.wisps.file and __cp.swatches[2].box.vein.file == __t.vein.file"),
+      "Channels' Game Colour painted as the game's green (Emerald)")
+em.execute("__click(__cp.swatches[4].box)")
+check(em.eval("__fly.title.text") == "Interrupted Colour", "its flyout titled for the cast type")
+em.execute("__click(__cp.swatches[4].box)")
+# Raid-Style Party Frames switched in the box: the game updates the dialog (UpdateSystemSetting), not attach again.
+em.execute("__dlg:AttachToSystemFrame(PartyFrame); __raidStyle = true; __dlg:UpdateDialog(PartyFrame)")
+check(em.eval("__ns.EditMode.State().current") == "raid" and em.eval("__laidIds()") == "raid",
+      "Raid-Style Party Frames switched on in the box: the Raid options at once")
+em.execute("__raidStyle = false; __gamepadUI = true; __dlg:UpdateDialog(PartyFrame)")
+check(em.eval("__ns.EditMode.State().current") == "raid",
+      "under the controller interface the party frames are raid-style whatever the setting, as the game decides")
+em.execute("__gamepadUI = false; __dlg:UpdateDialog(PartyFrame)")
+check(em.eval("__ns.EditMode.State().current") == "party", "and Party again without it")
+em.execute("__dlg:UpdateDialog(TargetFrame)")
+check(em.eval("__ns.EditMode.State().current") == "party" and em.eval("__laidIds()") == "party",
+      "another frame's update (the game updates every frame's) leaves the box alone")
+# Without the enums: told by the game's frames.
+em.execute("__es = Enum.EditModeSystem; Enum.EditModeSystem = nil; __dlg:AttachToSystemFrame(FocusFrame)")
+check(em.eval("__ns.EditMode.State().current") == "focus", "without the game's enums, told by its frames")
+em.execute("Enum.EditModeSystem = __es")
+check(em.eval("__changed(__before, __keys(__dlg))") == "", "still nothing written on the dialog")
+
+# Edit Mode loaded after us: hooked when it loads.
+el = session()
+check(not el.eval("__ns.EditMode.State().installed"), "no dialog yet: not hooked")
+el.execute(EDIT_MODE + """
+    __keysBefore = {}; for k, v in pairs(EditModeSystemSettingsDialog) do __keysBefore[k] = v end
+    __fire('ADDON_LOADED', 'Blizzard_EditMode')""")
+check(el.eval("""(function()
+        local d, out = EditModeSystemSettingsDialog, {}
+        for k, v in pairs(d) do if __keysBefore[k] ~= v then out[#out + 1] = tostring(k) end end
+        for k in pairs(__keysBefore) do if d[k] == nil then out[#out + 1] = '-' .. tostring(k) end end
+        return table.concat(out, ',')
+    end)()""") == "UpdateExtraButtons", "hooking changes only the dialog's UpdateExtraButtons, wrapped by hooksecurefunc")
+el.execute("EditModeSystemSettingsDialog:AttachToSystemFrame(PlayerFrame)")
+check(el.eval("__ns.EditMode.State().installed") and el.eval("__ns.EditMode.State().panels.player.frame.shown"),
+      "Edit Mode loaded after us: hooked then")
+# Shown again without an update of the dialog (its parent hidden and shown, Alt+Z): it follows the settings again.
+el.execute("UIParent:Hide(); UIParent:Show(); __settings.playerPower:SetValue(false)")
+check(el.eval("__ns.EditMode.State().current") == "player"
+      and el.eval("__ns.EditMode.State().panels.player.checks.playerPower.checked") is False,
+      "the box hidden and shown again with its parent: the panel follows the settings still")
+el.execute("__settings.playerPower:SetValue(true)")
+# A panel that fails to build, with an error handler as the client's (it shows the error and carries on, to the
+# layout): its error shown once, no panel left in the box, and not built again every update.
+el.execute("""__frameFn = __ns.Editor.Frame
+    __ns.Editor.Frame = function(id) if id == 'pet' then error('broken') end return __frameFn(id) end
+    __errors = {}; __handler = geterrorhandler
+    geterrorhandler = function() return function(e) table.insert(__errors, tostring(e)) end end
+    __dlg = EditModeSystemSettingsDialog
+    __dlg:AttachToSystemFrame(PetFrame)""")
+check(el.eval("#__errors") == 1 and el.eval("__ns.EditMode.State().current") is None
+      and el.eval("__ns.EditMode.State().panels.pet") is None
+      and not el.eval("__ns.EditMode.State().panels.player.frame.shown")
+      and el.eval("__dlg.steps[#__dlg.steps]") == "size",
+      "a panel that fails to build: its error shown, the box laid out without any panel, the Player's hidden")
+el.execute("__dlg:UpdateDialog(PetFrame)")
+check(el.eval("#__errors") == 1, "and not built again on the next update")
+el.execute("__ns.Editor.Frame = __frameFn; geterrorhandler = __handler")
+check(not any("Error" in m for m in chat(em) + chat(el)), "no errors")
 
 if failures:
     print(f"\n{len(failures)} check(s) failed:")

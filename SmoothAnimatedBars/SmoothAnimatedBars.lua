@@ -41,6 +41,10 @@ local DEFAULTS = {
     plateHealth  = false,
     -- Friendly nameplates' health, the same way (outside instances: the game keeps those there to itself)
     plateFriendly = false,
+    -- The cast bars (CastBar.lua): the player's, and the target's and focus's under their frames
+    castBar       = true,
+    targetCastBar = true,
+    focusCastBar  = true,
     -- Bars other addons hand us with SmoothAnimatedBars.AddBar (unit frame addons that hide the game's frames)
     externalBars = true,
     -- Those bars in the colours picked here for the frame each stands for (Bars.lua, ChoiceFor), not the other addon's
@@ -49,10 +53,26 @@ local DEFAULTS = {
     plateDots    = false,
     -- The kill icon beside a nameplate whose mob the player's DoTs will finish, with plateDots
     plateKillIcon = true,
+    -- Which side of the plate's bar it sits beside, outside it (KILL_ANCHORS; "CENTER" over the bar's middle; left by
+    -- default), and how far it is moved from there
+    plateKillIconAnchor = "LEFT",
+    plateKillIconX      = 0,
+    plateKillIconY      = 0,
     -- An enemy nameplate whose mob another player tagged shows the game's grey whatever colour is picked (Bars.TapDenied)
     plateTapped  = true,
     -- The same on the target's, focus's and targets of target's health, in grey of the addon's (the game's stays green)
     targetTapped = true,
+    -- Threat colours (Bars.threat): an enemy nameplate's health, and the target's, focus's and targets of target's, in
+    -- the colour for how the mob's threat stands with the player, over any colour picked. Off until asked for.
+    plateThreat  = false,
+    targetThreat = false,
+    -- Whose view the colours take: "auto" (a tank while the game says so: a tank's stance, form or role), "tank" or "dps"
+    threatRole   = "auto",
+    -- The three colours, "RRGGBB": safe (a tank holds the mob; anyone else is clear of it), warn (about to lose it, or
+    -- to pull it) and danger (a tank lost it; anyone else has it)
+    threatSafeColor   = "33D946",
+    threatWarnColor   = "FF9A1A",
+    threatDangerColor = "F21A1A",
     -- Colours: "game" for the bar's own colour, or a theme key (Themes.lua)
     healthColor  = "game",
     powerColor   = "game",
@@ -80,6 +100,14 @@ local DEFAULTS = {
     fatigueColor      = "game",
     -- Friendly nameplates: their own colour by default, or "same" for the enemy plates'
     plateFriendlyColor = "game",
+    -- The cast bar's colour for each cast type: "game" for the game's own (gold, green, red, and Artisan for crafting),
+    -- or a theme key
+    castColor            = "game",
+    castChannelColor     = "game",
+    castInterruptedColor = "game",
+    castCraftColor       = "game",
+    -- Your cast bar's height: the game's 11, or taller, drawn by the addon (CastBar.Tall)
+    castBarHeight        = 11,
     -- What Class Color gives a mob: "reaction", "game" (the bar's own colour), "class" (its own) or "own" (the player's)
     mobClassColor = "reaction",
     -- Effects, read live by the liquid
@@ -98,10 +126,33 @@ local DEFAULTS = {
     -- The DoT marker on the target's health bar (Marker.lua), offered by the setup wizard
     dots        = false,
     dotKillIcon = true,
+    -- Where the kill icon sits (Marker.lua, Marker.PlaceIcons, asked for): on the target's portrait ("PORTRAIT", the
+    -- game's place for its own icons there, the default) or its point on the target frame's same point (KILL_ANCHORS),
+    -- moved by x and y pixels (KILL_OFFSET each way).
+    dotKillIconAnchor = "PORTRAIT",
+    dotKillIconX      = 0,
+    dotKillIconY      = 0,
     -- The heal marker on the player's health bar (HealMarker.lua)
     heals       = true,
     -- The shield on the player's health bar while an absorb is on them (Shield.lua)
     shield      = true,
+    -- The shield's colour ("RRGGBB"): this one, its gold glow, is the shield's own look (Shield.lua, Shield.Recolor)
+    shieldColor = "FFDB85",
+    -- The markers' liquids' colours (HealMarker.lua, Marker.lua): "default" for each one's own look, or a theme key
+    -- (Themes.lua, the player's own too). The heals by kind, other players' heals, and the DoTs by school.
+    healHolyColor    = "default",
+    healNatureColor  = "default",
+    healBandageColor = "default",
+    healFoodColor    = "default",
+    healDrinkColor   = "default",
+    healOthersColor  = "default",
+    dotPhysicalColor = "default",
+    dotHolyColor     = "default",
+    dotFireColor     = "default",
+    dotNatureColor   = "default",
+    dotFrostColor    = "default",
+    dotShadowColor   = "default",
+    dotArcaneColor   = "default",
     -- Weakened Soul on the player's health bar after a Power Word: Shield (Soul.lua)
     weakenedSoul = true,
     -- The build-up on the mana bar through the wait before mana regenerates (ManaRule.lua)
@@ -131,6 +182,12 @@ local DEFAULTS = {
 -- and the changelog's progress, the DoT tracking's data, /sab's saved reports and the captured plate art.
 local db, root
 
+-- The kill icon's anchors, as the editor lays them out (three rows of three), and how far it can be moved each way.
+Core.KILL_ANCHORS = { "TOPLEFT", "TOP", "TOPRIGHT", "LEFT", "CENTER", "RIGHT", "BOTTOMLEFT", "BOTTOM", "BOTTOMRIGHT" }
+Core.KILL_ANCHOR = {}
+for _, a in ipairs(Core.KILL_ANCHORS) do Core.KILL_ANCHOR[a] = true end
+Core.KILL_OFFSET = 100
+
 function Core.Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage("|cff40d060Smooth Animated Bars|r " .. msg)
 end
@@ -156,12 +213,29 @@ local COLOR_KEYS = {
     plate  = { health = "plateHealthColor" },
     friend = { health = "plateFriendlyColor" },
     breath = { breath = "breathColor", fatigue = "fatigueColor" },
+    -- The cast bar's, by cast type (CastBar.lua): not health and power, and never following another frame's.
+    cast   = { cast = "castColor", channel = "castChannelColor", interrupted = "castInterruptedColor",
+               craft = "castCraftColor" },
 }
 local FOLLOWS = { target = "player", pet = "player", focus = "target", tot = "target", party = "player", prd = "player",
                   raid = "party", plate = "target", friend = "plate", breath = "player" }
 
+-- The markers' colour settings ("default" or a theme key), and the one that is a colour (the shield's).
+local EFFECT_COLOR_KEYS = { "healHolyColor", "healNatureColor", "healBandageColor", "healFoodColor", "healDrinkColor",
+                            "healOthersColor", "dotPhysicalColor", "dotHolyColor", "dotFireColor", "dotNatureColor",
+                            "dotFrostColor", "dotShadowColor", "dotArcaneColor" }
+local IS_EFFECT_COLOR = {}
+for _, key in ipairs(EFFECT_COLOR_KEYS) do IS_EFFECT_COLOR[key] = true end
+
+-- The markers' liquids take their colours again: setting, only the liquids that colour setting reaches (it changed, or is
+-- being tried; a review found every DoT and heal liquid re-themed with each tile hovered); nil for all (another profile).
+local function RecolorMarkers(setting)
+    ns.Marker.Recolor(nil, setting)
+    ns.HealMarker.Recolor(nil, setting)
+end
+
 -- A colour being tried in the editor (a tile under the mouse): { key = a colour setting, choice }, shown by every bar
--- that setting reaches, real and example, without being saved. nil when nothing is being tried.
+-- (or marker liquid) that setting reaches, real and example, without being saved. nil when nothing is being tried.
 local trial
 
 function Core.Try(colorKey, choice)
@@ -170,7 +244,18 @@ function Core.Try(colorKey, choice)
     -- Every bar is coloured again only when what is tried changed: leaving a tile, or showing a page, often tries nothing.
     if not was and not trial then return end
     if was and trial and was.key == trial.key and was.choice == trial.choice then return end
-    ns.Bars.ApplyColors()
+    -- The markers if either side is a marker's colour, the bars if either side is a bar's (a review found a bar's trial
+    -- left showing when a marker's came straight after it).
+    local function Is(t, effect) return t and (IS_EFFECT_COLOR[t.key] or false) == effect end
+    if Is(was, true) then RecolorMarkers(was.key) end
+    if Is(trial, true) and not (was and was.key == trial.key) then RecolorMarkers(trial.key) end
+    if Is(was, false) or Is(trial, false) then ns.Bars.ApplyColors() end
+end
+
+-- What a marker's colour setting shows ("default" or a theme key), with what is being tried.
+function Core.EffectChoice(key)
+    if trial and trial.key == key then return trial.choice end
+    return Core.Get(key)
 end
 
 -- The colour a frame's bar of this kind ("health", "power" or "breath") shows: "game" or a theme key, "same" followed
@@ -217,10 +302,11 @@ function Core.PlatesUseClass()
 end
 
 local BAR_KEYS = { "playerHealth", "playerPower", "targetHealth", "targetPower", "petHealth", "petPower", "focusHealth",
-                   "focusPower", "totHealth", "totPower", "partyHealth", "partyPower", "prdHealth", "prdPower", "breath",
-                   "fatigue" }
+                   "focusPower", "totHealth", "totPower", "partyHealth", "partyPower", "prdHealth", "prdPower",
+                   "castBar", "targetCastBar", "focusCastBar", "breath", "fatigue" }
 
 local function ApplyBars(verbose)
+    ns.CastBar.Listen() -- its cast events, while its liquid is wanted
     local live, missing = ns.Bars.Apply()
     if missing > 0 and verbose then
         Core.Print("Could not find " .. missing .. " of the unit frame bars. /sab debug lists them.")
@@ -234,16 +320,36 @@ local SETTING_APPLY = {
     externalColors = function() ns.Bars.ApplyColors() end,
     mobClassColor     = function() ns.Bars.ApplyColors() end,
     dots        = function() ns.Marker.Apply() end,
-    dotKillIcon = function() ns.Marker.Apply() end,
+    -- A kill icon turned on, or moved: the editor's examples show it for a while (Marker.Reveal, asked for).
+    dotKillIcon = function()
+        ns.Marker.Apply()
+        if db.dotKillIcon then ns.Marker.Reveal("target") end
+    end,
+    dotKillIconAnchor = function() ns.Marker.Reveal("target") end,
+    dotKillIconX = function() ns.Marker.Reveal("target") end,
+    dotKillIconY = function() ns.Marker.Reveal("target") end,
+    plateKillIconAnchor = function() ns.Marker.Reveal("plate") end,
+    plateKillIconX = function() ns.Marker.Reveal("plate") end,
+    plateKillIconY = function() ns.Marker.Reveal("plate") end,
     heals       = function() ns.HealMarker.Apply() end,
     shield      = function() ns.Shield.Apply() end,
     weakenedSoul = function() ns.Soul.Apply() end,
     manaBuild   = function() ns.ManaRule.Apply() end,
     plateHealth = function() ApplyBars(false); ns.Marker.Apply() end,
     plateDots   = function() ns.Marker.Apply() end,
-    plateKillIcon = function() ns.Marker.Apply() end,
+    plateKillIcon = function()
+        ns.Marker.Apply()
+        if db.plateKillIcon then ns.Marker.Reveal("plate") end
+    end,
     plateTapped = function() ns.Bars.ApplyColors() end,
     targetTapped = function() ns.Bars.ApplyColors() end,
+    shieldColor = function() ns.Shield.Recolor() end,
+    plateThreat = function() ns.Bars.WatchThreat(); ns.Bars.ApplyColors() end,
+    targetThreat = function() ns.Bars.WatchThreat(); ns.Bars.ApplyColors() end,
+    threatRole = function() ns.Bars.threat.roleAt = nil; ns.Bars.ApplyColors() end,
+    threatSafeColor = function() wipe(ns.Bars.threat.cache); ns.Bars.ApplyThreatColors() end,
+    threatWarnColor = function() wipe(ns.Bars.threat.cache); ns.Bars.ApplyThreatColors() end,
+    threatDangerColor = function() wipe(ns.Bars.threat.cache); ns.Bars.ApplyThreatColors() end,
     plateFriendly = function() ApplyBars(false) end,
     raidHealth  = function() ApplyBars(false) end,
     raidPower   = function() ApplyBars(false) end,
@@ -254,6 +360,8 @@ local SETTING_APPLY = {
     end,
 }
 for _, key in ipairs(BAR_KEYS) do SETTING_APPLY[key] = function() ApplyBars(true) end end
+SETTING_APPLY.castBarHeight = function() ApplyBars(false) end -- your taller cast bar taken up or given back
+for _, key in ipairs(EFFECT_COLOR_KEYS) do SETTING_APPLY[key] = function() RecolorMarkers(key) end end
 -- The player's and target's bar heights: a frame of ours in place of the game's while they are not the game's.
 for _, key in ipairs({ "playerHealthHeight", "playerPowerHeight", "targetHealthHeight", "targetPowerHeight",
                        "focusHealthHeight", "focusPowerHeight", "petHealthHeight", "petPowerHeight",
@@ -459,8 +567,9 @@ local function Clean(p)
     for frame, keys in pairs(COLOR_KEYS) do
         if frame ~= "player" then
             for _, key in pairs(keys) do
-                -- An unknown choice (a theme from a later version) goes back to the bar's own default.
-                if p[key] ~= "same" and p[key] ~= "game" and not ns.Themes.list[p[key]] then
+                -- An unknown choice (a theme from a later version) goes back to the bar's own default, and "same"
+                -- where there is nothing to follow (the cast bar's).
+                if (p[key] ~= "same" or not FOLLOWS[frame]) and p[key] ~= "game" and not ns.Themes.list[p[key]] then
                     p[key] = DEFAULTS[key] or "same"
                 end
             end
@@ -468,6 +577,24 @@ local function Clean(p)
     end
     if p.mobClassColor ~= "game" and p.mobClassColor ~= "class" and p.mobClassColor ~= "own" then
         p.mobClassColor = "reaction"
+    end
+    if p.threatRole ~= "tank" and p.threatRole ~= "dps" then p.threatRole = "auto" end
+    if p.dotKillIconAnchor ~= "PORTRAIT" and not Core.KILL_ANCHOR[p.dotKillIconAnchor] then
+        p.dotKillIconAnchor = "PORTRAIT"
+    end
+    if not Core.KILL_ANCHOR[p.plateKillIconAnchor] then p.plateKillIconAnchor = "LEFT" end
+    for _, key in ipairs({ "dotKillIconX", "dotKillIconY", "plateKillIconX", "plateKillIconY" }) do
+        local v = p[key]
+        p[key] = v == v and math.max(-Core.KILL_OFFSET, math.min(Core.KILL_OFFSET, math.floor(v + 0.5))) or 0
+    end
+    -- Kept upper case, as the colour picker writes them, so a default typed in lower case is still the default.
+    for _, key in ipairs({ "threatSafeColor", "threatWarnColor", "threatDangerColor", "shieldColor" }) do
+        if not p[key]:match("^%x%x%x%x%x%x$") then p[key] = DEFAULTS[key] end
+        p[key] = p[key]:upper()
+    end
+    -- A marker's colour: its own look, or a theme there is.
+    for _, key in ipairs(EFFECT_COLOR_KEYS) do
+        if p[key] ~= "default" and not ns.Themes.list[p[key]] then p[key] = "default" end
     end
     -- Bars' own effects: only known effects, true or false, the levels a number in their range, and only bars with
     -- any. (A review found the levels dropped here at every login and profile change, as they are not true or false.)
@@ -522,6 +649,10 @@ local function ApplyAll(wasExternal, how, from)
         ns.Soul.Apply()
         ns.ManaRule.Apply()
         ApplyEffects()
+        -- What the markers' own Apply leaves as it was: the kill icons' places and the liquids' colours (a review
+        -- found both kept the old profile's until a reload).
+        ns.Marker.PlaceIcons()
+        RecolorMarkers()
     end
     local external = db.externalBars and true or false
     if wasExternal ~= nil and wasExternal ~= external then Core.FireExternal("enabled", external) end
@@ -603,6 +734,196 @@ function Core.CopyProfile(from)
     return true
 end
 
+--------------------------------------------------------------------------------
+-- Your themes
+--------------------------------------------------------------------------------
+
+-- The player's own themes (Themes.lua, "The player's own themes"), account-wide in root.customThemes:
+-- { next = the next key's number, list = { { key = "user:<n>", name, base, colors = { fillA = "RRGGBB", ... } } } }.
+-- Not settings: a table the Settings API cannot hold, shared by every profile, as the profiles' colour settings name
+-- them. They are put in the theme list at login before any profile is cleaned (Clean drops a colour no theme has), and
+-- keys are never used again, so a profile not cleaned since a theme was deleted can never find another in its place.
+local NAME_MAX = 24
+
+local function HexColor(s)
+    if type(s) ~= "string" then return nil end
+    local r, g, b = s:match("^(%x%x)(%x%x)(%x%x)$")
+    if not r then return nil end
+    return { tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255 }
+end
+
+local function ToHex(c)
+    local function Byte(v) return math.max(0, math.min(255, math.floor(v * 255 + 0.5))) end
+    return string.format("%02X%02X%02X", Byte(c[1]), Byte(c[2]), Byte(c[3]))
+end
+
+-- A name as kept: no escape codes (a "|" starts one in the game's text), trimmed, at most NAME_MAX letters; nil if
+-- nothing is left. Letters, not bytes, as the name box counts them (SetMaxLetters): cut between UTF-8 characters, as a
+-- cut by bytes could split an accented letter (a review found).
+local function CleanName(name, most)
+    most = most or NAME_MAX
+    if type(name) ~= "string" then return nil end
+    name = name:gsub("|", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" then return nil end
+    local n = 0
+    -- Each letter starts at a byte that is not a UTF-8 continuation byte (128 to 191).
+    for at in name:gmatch("()[^\128-\191]") do
+        n = n + 1
+        if n > most then return (name:sub(1, at - 1):gsub("%s+$", "")) end
+    end
+    return name
+end
+Core.CleanName = CleanName
+
+local function Saved(key)
+    for _, t in ipairs(root.customThemes.list) do
+        if t.key == key then return t end
+    end
+end
+
+-- A saved theme's spec for Themes.SetCustom, its colours read from hex.
+local function Spec(t)
+    local colors = {}
+    for _, field in ipairs(ns.Themes.CUSTOM_COLORS) do colors[field] = HexColor(t.colors[field]) end
+    return { name = t.name, base = t.base, colors = colors }
+end
+
+-- At login, before any profile is cleaned: the saved themes checked (a hand-edited or broken one dropped or mended) and
+-- put in the theme list.
+local function LoadThemes()
+    local saved = root.customThemes
+    if type(saved) ~= "table" then saved = {} end
+    if type(saved.list) ~= "table" then saved.list = {} end
+    local list, seen, top = {}, {}, 0
+    for _, t in ipairs(saved.list) do
+        local n = type(t) == "table" and type(t.key) == "string" and tonumber(t.key:match("^user:(%d+)$"))
+        if n and not seen[t.key] and type(t.colors) == "table" then
+            seen[t.key] = true
+            top = math.max(top, n)
+            t.name = CleanName(t.name) or "My Theme"
+            if not ns.Themes.IsBase(t.base) then t.base = ns.Themes.default end
+            local fallback = ns.Themes.list[t.base]
+            for _, field in ipairs(ns.Themes.CUSTOM_COLORS) do
+                if not HexColor(t.colors[field]) then t.colors[field] = ToHex(fallback[field]) end
+            end
+            list[#list + 1] = t
+        end
+    end
+    saved.list = list
+    saved.next = math.max(tonumber(saved.next) or 1, top + 1)
+    root.customThemes = saved
+    for _, t in ipairs(list) do ns.Themes.SetCustom(t.key, Spec(t)) end
+end
+
+-- After a theme changed: every bar and marker liquid that shows it coloured again (only those, so the rest keep their
+-- particles), and the editor.
+local function ThemesChanged(key)
+    ns.Bars.ApplyColorsFor(key)
+    ns.Marker.Recolor(key)
+    ns.HealMarker.Recolor(key)
+    if ns.Editor and ns.Editor.Refresh then ns.Editor.Refresh() end
+end
+
+-- The player's themes, in the order made: { key, name }.
+function Core.Themes()
+    local out = {}
+    for _, t in ipairs(root.customThemes.list) do out[#out + 1] = { key = t.key, name = t.name } end
+    return out
+end
+
+-- A saved theme's name, base and colours (hex), or nil.
+function Core.Theme(key)
+    local t = Saved(key)
+    if not t then return nil end
+    local colors = {}
+    for k, v in pairs(t.colors) do colors[k] = v end
+    return { key = t.key, name = t.name, base = t.base, colors = colors }
+end
+
+-- A new theme, a copy of one of the player's (from a "user:" key) or of a built-in theme's look and colours (a base key,
+-- Amethyst if none), or of look's colours on its base's look (look: a theme as a marker shows it, its own look on a
+-- marker's colour): its key.
+function Core.NewTheme(from, look)
+    local source = from and Saved(from)
+    local t
+    if source then
+        local colors = {}
+        for k, v in pairs(source.colors) do colors[k] = v end
+        -- The source's name shortened to leave room for " Copy" (a review found a long name's copy named the same).
+        t = { name = CleanName(CleanName(source.name, NAME_MAX - 5) .. " Copy"), base = source.base, colors = colors }
+    else
+        local base = ns.Themes.IsBase(from) and from or ns.Themes.default
+        look = look or ns.Themes.list[base]
+        local colors = {}
+        for _, field in ipairs(ns.Themes.CUSTOM_COLORS) do colors[field] = ToHex(look[field]) end
+        -- The first number no theme's name has (a review found a deleted one's number given twice).
+        local taken = {}
+        for _, other in ipairs(root.customThemes.list) do taken[other.name] = true end
+        local n = 1
+        while taken["My Theme " .. n] do n = n + 1 end
+        t = { name = "My Theme " .. n, base = base, colors = colors }
+    end
+    t.key = "user:" .. root.customThemes.next
+    root.customThemes.next = root.customThemes.next + 1
+    root.customThemes.list[#root.customThemes.list + 1] = t
+    ns.Themes.SetCustom(t.key, Spec(t))
+    ThemesChanged(t.key)
+    return t.key
+end
+
+-- Changes a theme: what = "name" (a string), "base" (a base theme's key) or one of Themes.CUSTOM_COLORS ("RRGGBB").
+-- False if nothing could be changed.
+function Core.SetTheme(key, what, value)
+    local t = Saved(key)
+    if not t then return false end
+    if what == "name" then
+        value = CleanName(value)
+        if not value then return false end
+        t.name = value
+    elseif what == "base" then
+        if not ns.Themes.IsBase(value) then return false end
+        t.base = value
+    elseif t.colors[what] and HexColor(value) then
+        t.colors[what] = value:upper()
+    else
+        return false
+    end
+    ns.Themes.SetCustom(key, Spec(t))
+    ThemesChanged(key)
+    return true
+end
+
+-- Deletes a theme. Every colour setting that picked it, in every profile, goes back to its default: the settings in
+-- use through their registered settings, so the editor and the bars follow.
+function Core.DeleteTheme(key)
+    local list = root.customThemes.list
+    local at
+    for i, t in ipairs(list) do
+        if t.key == key then at = i end
+    end
+    if not at then return false end
+    table.remove(list, at)
+    Core.Try(nil)
+    local profiles = { root.global }
+    for _, p in pairs(root.profiles) do
+        if type(p) == "table" then profiles[#profiles + 1] = p end
+    end
+    local settings = {}
+    for _, keys in pairs(COLOR_KEYS) do
+        for _, setting in pairs(keys) do settings[#settings + 1] = setting end
+    end
+    for _, setting in ipairs(EFFECT_COLOR_KEYS) do settings[#settings + 1] = setting end
+    for _, setting in ipairs(settings) do
+        for _, p in ipairs(profiles) do
+            if p[setting] == key and p ~= db then p[setting] = DEFAULTS[setting] end
+        end
+        if db[setting] == key then Core.SetSetting(setting, DEFAULTS[setting]) end
+    end
+    ns.Themes.RemoveCustom(key)
+    ThemesChanged(key)
+    return true
+end
+
 -- At login: the saved table set up, and the settings this character uses put in use.
 local function LoadProfiles()
     SmoothAnimatedBarsDB = type(SmoothAnimatedBarsDB) == "table" and SmoothAnimatedBarsDB or {}
@@ -612,6 +933,8 @@ local function LoadProfiles()
     if type(root.profiles) ~= "table" then root.profiles = {} end
     if type(root.ownSettings) ~= "table" then root.ownSettings = {} end
     profileKey = CharacterKey()
+    -- The player's themes first: cleaning a profile drops a colour whose theme is not yet known.
+    LoadThemes()
     Clean(root.global)
     Core.account = root
     if Core.UsesGlobal() then
@@ -637,14 +960,17 @@ local settingsView = setmetatable({}, {
 -- The public entry point, a global table: a unit frame addon that hides the game's frames can hand us its own bars.
 -- README.md, "For addon authors", is the contract; this is a summary.
 --   SmoothAnimatedBars.AddBar(bar, unit, kind [, options]) -> true if taken, false if declined
---     bar: a horizontal StatusBar (its value may be secret); unit: "player", "target", "party1"...; kind: "health" or
---     "power". Calling it again with the same arguments does nothing; with a new unit the liquid follows it.
+--     bar: a horizontal StatusBar (its value may be secret); unit: "player", "target", "party1"..., or a nameplate's
+--     token ("nameplate3", health only, since apiVersion 2); kind: "health" or "power". Calling it again with the same
+--     arguments does nothing; with a new unit the liquid follows it.
 --     options: theme (nil keeps the bar's own colour; "settings" takes this addon's colour settings for that unit; or a
 --     theme key, an unknown one meaning the bar's own colour), mask (a MaskTexture, taken the first time), level (whole
 --     frame levels above the bar, 0 to 20, 1 by default), spill (true lets motes fly past the bar's edges), name (the
 --     addon's name, for /sab perf and /sab debug). Bad arguments raise an error in the caller.
---     Declined: a vertical bar, one of this addon's own bars, a nameplate unit, a bar inside one of the game's aura
---     buttons (forbidden once an aura is assigned), or more than ten party and raid members' bars at once.
+--     Declined: a vertical bar, one of this addon's own bars, a nameplate's power, a bar inside one of the game's aura
+--     buttons (forbidden once an aura is assigned), more than ten party and raid members' bars at once, or a new
+--     nameplate while 25 show (counted when a plate is first handed over). A nameplate on an enemy gets the player's
+--     DoTs with Enemy Nameplates and Your DoTs on Nameplates on.
 --   SmoothAnimatedBars.RemoveBar(bar) -> true if it was added: the bar's own fill comes back.
 --   SmoothAnimatedBars.HasBar(bar): added and not removed. IsLive(bar): its liquid is showing now.
 --   SmoothAnimatedBars.IsEnabled(): whether the player allows other addons' bars (externalBars).
@@ -653,7 +979,8 @@ local settingsView = setmetatable({}, {
 -- A bar that fills from the right (SetReverseFill) is followed from its fill's left edge, and its colour, fill
 -- direction, orientation and level are looked at again ten times a second. Calls made before this addon has loaded its
 -- settings are kept and done once it has; a bar goes live once the player is in the world.
-local API_VERSION = 1
+-- 2: nameplate tokens are taken (a nameplate's health), where 1 declined them.
+local API_VERSION = 2
 local early = {}     -- bar -> its AddBar arguments, from calls made before the settings loaded
 local failed = {}    -- bar -> true once an error adding it has been reported, until it is added again
 local callbacks = {} -- functions to tell when the externalBars setting changes
@@ -664,7 +991,7 @@ function api.AddBar(bar, unit, kind, options)
     local bad = ns.Bars.CheckAddBar(bar, unit, kind, options)
     if bad then error(bad, 2) end
     if not db then
-        if ns.Bars.Declined(bar, unit) then return false end
+        if ns.Bars.Declined(bar, unit, kind) then return false end
         early[bar] = { unit, kind, options }
         return true
     end
@@ -750,6 +1077,65 @@ end
 
 local events = CreateFrame("Frame")
 
+-- The credit, in the editor and in What's New, and its link (as Road to Sixty's). The game can't open a browser, so a
+-- click shows the address selected in a box, to copy with Ctrl+C. The dialog is registered at the first click.
+Core.PATREON = "https://www.patreon.com/Hotdoghands"
+Core.LINK_POPUP = {
+    text = "Press Ctrl+C to copy the link, then paste it into your browser.",
+    button1 = "Close",
+    hasEditBox = true,
+    editBoxWidth = 280,
+    OnShow = function(dialog, data)
+        local box = dialog.GetEditBox and dialog:GetEditBox() or dialog.editBox
+        box:SetText(data or Core.PATREON)
+        box:HighlightText()
+        box:SetFocus()
+    end,
+    -- Read only: typing puts the link back, selected.
+    EditBoxOnTextChanged = function(box, data)
+        if box:GetText() ~= (data or Core.PATREON) then
+            box:SetText(data or Core.PATREON)
+            box:HighlightText()
+        end
+    end,
+    EditBoxOnEnterPressed = function(box) box:GetParent():Hide() end,
+    EditBoxOnEscapePressed = function(box) box:GetParent():Hide() end,
+    -- Shown over What's New and the editor; the dialog frame is shared, so its strata goes back.
+    OnHide = function(dialog) dialog:SetFrameStrata("DIALOG") end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+}
+
+-- A line of text in font on parent that copies the link when clicked: it lights up under the mouse, with a tooltip
+-- saying so.
+function Core.CreditButton(parent, font, text)
+    local button = CreateFrame("Button", nil, parent)
+    local label = button:CreateFontString(nil, "OVERLAY", font)
+    label:SetPoint("CENTER")
+    label:SetText(text)
+    button.label = label
+    button:SetSize(label:GetStringWidth() + 4, label:GetStringHeight() + 4)
+    local r, g, b = label:GetTextColor()
+    button:SetScript("OnEnter", function(self)
+        label:SetTextColor(1, 1, 1)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Support Smooth Animated Bars")
+        GameTooltip:AddLine("Click to copy the Patreon link.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    button:SetScript("OnLeave", function()
+        label:SetTextColor(r, g, b)
+        GameTooltip:Hide()
+    end)
+    button:SetScript("OnClick", function()
+        StaticPopupDialogs.SMOOTHANIMATEDBARS_LINK = StaticPopupDialogs.SMOOTHANIMATEDBARS_LINK or Core.LINK_POPUP
+        local dialog = StaticPopup_Show("SMOOTHANIMATEDBARS_LINK", nil, nil, Core.PATREON)
+        if dialog then dialog:SetFrameStrata("FULLSCREEN_DIALOG") end
+    end)
+    return button
+end
+
 -- The editor (Editor.lua), at a section ("pet", "party"...) if one is given. It is a window of ours, so unlike the
 -- game's settings panel it opens in combat too.
 function Core.OpenEditor(section)
@@ -795,6 +1181,7 @@ events:RegisterEvent("PLAYER_ENTERING_WORLD")
 local HELP = {
     "/sab - open the editor: every setting beside a live preview",
     "/sab off - the game's own bars everywhere; /sab on - the liquid back in your frames (raid frames and nameplates stay as they are)",
+    "/sab cast - your, your target's and your focus's cast bars the game's own, or ours again: to compare",
     "/sab setup - open the setup wizard",
     "/sab changes - what's new in the latest versions",
     "/sab debug - what each bar is doing",
@@ -1104,13 +1491,38 @@ SlashCmdList.SMOOTHANIMATEDBARS = function(input)
                 Core.SetSetting(key, false)
             end
         end
-        Core.Print(cmd == "on" and "Liquid in the unit frames' bars." or "The game's own bars again.")
+        Core.Print(cmd == "on" and "Your frames' bars animated again." or "The game's own bars again.")
+    elseif cmd == "cast" or cmd == "cast on" or cmd == "cast off" then
+        -- Every cast bar change of ours (the liquid, the taller bar, its Edit Mode box) off or back, to compare with
+        -- the game's own bars quickly (asked for, for debugging): the cast bars on now are kept for the way back (for
+        -- this session), and with none kept all three come back.
+        local keys = { "castBar", "targetCastBar", "focusCastBar" }
+        local any = false
+        for _, key in ipairs(keys) do any = any or (db[key] and true or false) end
+        local off = cmd == "cast off" or (cmd == "cast" and any)
+        if cmd == "cast on" and any then
+            Core.Print("Cast bars: ours already.") -- left as they are, any turned off kept off
+        elseif off then
+            if any then
+                Core.castWere = {}
+                for _, key in ipairs(keys) do Core.castWere[key] = db[key] and true or false end
+            end
+            for _, key in ipairs(keys) do Core.SetSetting(key, false) end
+            Core.Print("Cast bars: the game's own. /sab cast brings ours back.")
+        else
+            local were = Core.castWere
+            for _, key in ipairs(keys) do Core.SetSetting(key, not were or were[key] or false) end
+            Core.castWere = nil
+            Core.Print("Cast bars: ours again.")
+        end
     elseif cmd == "capture" then -- photographs the frame art for the gallery; see Capture.lua
         ns.Capture.Start()
     elseif cmd == "capture plates" then -- the same for a nameplate's art
         ns.Capture.Start("plates")
     elseif cmd == "capture party" then -- and a party member frame's
         ns.Capture.Start("party")
+    elseif cmd == "capture cast" then -- and the player's cast bar's
+        ns.Capture.Start("cast")
     elseif cmd == "capture raid" then -- and a raid-style frame's
         ns.Capture.Start("raid")
     elseif cmd == "capture breath" then -- and the breath bar's
@@ -1124,9 +1536,15 @@ SlashCmdList.SMOOTHANIMATEDBARS = function(input)
     elseif cmd == "dots" then
         for _, line in ipairs(ns.Marker.Debug()) do Core.Print(line) end
         for _, line in ipairs(ns.Dots.Debug(15)) do Core.Print(line) end
-    elseif cmd == "heals" then
-        for _, line in ipairs(ns.HealMarker.Debug()) do Core.Print(line) end
-        for _, line in ipairs(ns.Heals.Debug(15)) do Core.Print(line) end
+    elseif cmd == "heals" or cmd:match("^heals ") then
+        -- Printed, and kept in the saved variables (healsProbe) for reading after /reload: a note after "heals" goes
+        -- with it ("/sab heals in combat").
+        local lines = {}
+        for _, line in ipairs(ns.HealMarker.Debug()) do lines[#lines + 1] = line end
+        for _, line in ipairs(ns.Heals.Debug(15)) do lines[#lines + 1] = line end
+        for _, line in ipairs(lines) do Core.Print(line) end
+        SaveParty(lines, strtrim(input or ""):match("^%S+%s+(.+)$"), "healsProbe")
+        Core.Print("Saved (" .. #root.healsProbe .. " in the log). /reload writes it to disk.")
     elseif cmd == "shield" then
         for _, line in ipairs(ns.Shield.Debug()) do Core.Print(line) end
     elseif cmd == "shield test" or cmd == "shield test off" then

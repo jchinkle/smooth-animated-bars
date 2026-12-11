@@ -100,6 +100,122 @@ end
 Themes.FromColor = FromColor
 
 --------------------------------------------------------------------------------
+-- The player's own themes
+--------------------------------------------------------------------------------
+
+-- Themes the player makes in the editor (Core.NewTheme), kept account-wide (SmoothAnimatedBarsDB.customThemes) and
+-- picked like any other. Each is four colours on the look of a built-in theme (its base: how it moves, its textures and
+-- particles). Keys are "user:<n>", never used twice, so a built-in theme can never take one. They are in Themes.list
+-- but not Themes.order (the built-in themes, which other addons are offered); Themes.custom lists them in the order
+-- made. Themes.customVersion counts every change, for the editor's tiles.
+Themes.custom = {}
+Themes.customVersion = 0
+-- The colours a player sets, by name: the fill at the back, the fill at the front, the front's line and glow, and the
+-- veins inside (with the sparks and particles).
+Themes.CUSTOM_COLORS = { "fillA", "fillB", "glow", "swirlA" }
+
+-- Whether a theme can be a custom one's base: a built-in one whose colours are its own. Class Color, Faction and
+-- Prismatic work theirs out (Resolve, Colors), which would override the player's.
+function Themes.IsBase(key)
+    local theme = Themes.list[key]
+    return theme ~= nil and not theme.custom and not theme.Resolve and not theme.Colors
+end
+
+-- The built-in themes a custom one can take its look from, in their order.
+function Themes.Bases()
+    local out = {}
+    for _, key in ipairs(Themes.order) do
+        if Themes.IsBase(key) then out[#out + 1] = key end
+    end
+    return out
+end
+
+-- A copy of a base's table of settings with its colours replaced (colors: field -> colour), or nil if it has none.
+local function Recolored(t, colors)
+    if type(t) ~= "table" then return nil end
+    local out = {}
+    for k, v in pairs(t) do out[k] = v end
+    for k, v in pairs(colors) do
+        if out[k] ~= nil then out[k] = v end
+    end
+    return out
+end
+
+-- The theme for a custom one's spec ({ name, base, colors = { fillA, fillB, glow, swirlA } as { r, g, b } }): the base's
+-- look in the player's colours. Every colour the base sets is taken from those four, its particles' and lightning's
+-- too, so none of the base's own hues is left (a custom theme on Fire's look in blue had orange sparks otherwise).
+function Themes.BuildCustom(spec)
+    local base = Themes.IsBase(spec.base) and Themes.list[spec.base] or Themes.list[Themes.default]
+    local c = spec.colors
+    local A, B, G, V = c.fillA, c.fillB, c.glow, c.swirlA
+    local t = {
+        name = spec.name, custom = true, base = base.key,
+        fillA = A, fillB = B, glow = G, swirlA = V,
+        tip = Mix(G, WHITE, 0.7),
+        swirlB = Mix(V, B, 0.5),
+        swirlC = Mix(V, G, 0.5),
+        deepColor = A,
+        bubble = Mix(V, WHITE, 0.6),
+        splashFrom = Mix(G, WHITE, 0.5),
+        splashTo = V,
+    }
+    t.crackle = Recolored(base.crackle, { color = G })
+    t.shade = Recolored(base.shade, { color = Scale(A, 0.25), hotColor = Mix(G, B, 0.5) })
+    if type(base.ambient) == "table" then
+        t.ambient = {}
+        for i, em in ipairs(base.ambient) do
+            t.ambient[i] = Recolored(em, { from = Mix(G, WHITE, 0.3), to = V })
+        end
+    end
+    return setmetatable(t, { __index = base })
+end
+
+-- An effect's look (the markers' changes to a theme: a bandage's pluses, a poison's skulls, a bleed's heartbeat) taken
+-- onto a theme the player picked for it (HealMarker.lua, Marker.lua): a copy of look's changes with its own colours
+-- left out (colors, its splash), and its particles in the theme's colours, as a custom theme's are (BuildCustom), beside
+-- the theme's own (a review found Frost's snow lost on a bleed: the look's list hid the theme's). Its behaviour stays:
+-- what it throws and how it moves.
+function Themes.OnTheme(look, theme)
+    local out = {}
+    for field, value in pairs(look or {}) do
+        if field ~= "colors" and field ~= "splashFrom" and field ~= "splashTo" then out[field] = value end
+    end
+    if type(out.ambient) == "table" then
+        local both = {}
+        if type(theme.ambient) == "table" then
+            for _, em in ipairs(theme.ambient) do both[#both + 1] = em end
+        end
+        for _, em in ipairs(out.ambient) do
+            both[#both + 1] = Recolored(em, { from = Mix(theme.glow, WHITE, 0.3), to = theme.swirlA })
+        end
+        out.ambient = both
+    end
+    return out
+end
+
+-- Puts a custom theme in (or replaces it), built from its spec.
+function Themes.SetCustom(key, spec)
+    local theme = Themes.BuildCustom(spec)
+    theme.key = key
+    if not Themes.list[key] then Themes.custom[#Themes.custom + 1] = key end
+    Themes.list[key] = theme
+    Themes.customVersion = Themes.customVersion + 1
+    return theme
+end
+
+function Themes.RemoveCustom(key)
+    if not (Themes.list[key] and Themes.list[key].custom) then return end
+    Themes.list[key] = nil
+    for i, k in ipairs(Themes.custom) do
+        if k == key then
+            table.remove(Themes.custom, i)
+            break
+        end
+    end
+    Themes.customVersion = Themes.customVersion + 1
+end
+
+--------------------------------------------------------------------------------
 -- Default
 --------------------------------------------------------------------------------
 
@@ -628,6 +744,128 @@ Themes.Register("void", {
         { area = "vapour", rate = 2, energyRate = 3, texture = "Wisp", blend = "BLEND", size = { 14, 24 },
           life = { 1.8, 2.8 }, vx = { -3, 3 }, vy = { 6, 12 }, buoyancy = 3, drag = 0.6, spin = { -0.4, 0.4 },
           grow = true, alpha = 0.59, from = { 0.45, 0.25, 0.75 }, to = { 0.12, 0.04, 0.25 } },
+    },
+})
+
+--------------------------------------------------------------------------------
+-- Casting: the game's cast bar fills
+--------------------------------------------------------------------------------
+
+-- The game's cast bar looks (Blizzard_UIPanels_Game CastingBarFrame.xml on Forever's branch), as themes any bar can
+-- take: the cast bar's Game Colour for each cast type (CastBar.lua), asked for. Each matched to the game's fill as
+-- /sab capture cast captured it (branding/art/cast-fill*.png), measured with tools/harness/castmatch.py: the game's
+-- fills are flat along the bar and shade top to bottom, dark above and bright below, so these are nearly flat along it
+-- (fillA close to fillB), shaded by height (shade: a dark top, a bright base), with little of the light band through
+-- the middle (core). Spellfire: a cast's saturated gold, its flakes thrown off as sparks. The scores are in
+-- docs/findings/cast-bar.md.
+Themes.Register("spellfire", {
+    name = "Spellfire",
+    crackle    = { rate = 0, energyRate = 0 },
+    fillA      = { 0.86, 0.72, 0.05 },
+    fillB      = { 0.94, 0.80, 0.10 },
+    tip        = { 1.00, 1.00, 0.85 },
+    glow       = { 1.00, 0.95, 0.45 },
+    swirlA     = { 1.00, 0.92, 0.78 },
+    swirlB     = { 1.00, 0.78, 0.20 },
+    core       = { alpha = 0.2 },
+    shade      = { dark = 0.75, color = { 0.45, 0.22, 0.00 }, hot = 0.45, hotColor = { 1.00, 0.93, 0.40 } },
+    bubble     = { 1.00, 1.00, 0.80 },
+    splashFrom = { 1.00, 1.00, 0.70 },
+    splashTo   = { 1.00, 0.75, 0.10 },
+    -- The liquid's own water veins at half strength, flowing calmly toward the front: chosen over textures after the
+    -- game's strokes, which looked like worms once they moved (docs/findings/cast-bar.md).
+    swirl      = { flow = { 1, 0 }, alpha = 0.8 },
+    -- Asked for: its sparks and particles shown more. A cast landing throws its sparks wide and high.
+    burst      = { texture = "Spark", orient = true, wander = 120, buoyancy = 55, drag = 1.0 },
+    ambient    = {
+        -- Golden flakes glinting in the liquid, as the game's cast throws off.
+        { area = "liquid", rate = 3, energyRate = 10, texture = "Star", size = { 6, 10 }, life = { 0.6, 1.3 },
+          vx = { -2, 2 }, vy = { 1, 4 }, buoyancy = 0, drag = 1, twinkle = 3,
+          from = { 1.00, 1.00, 0.80 }, to = { 1.00, 0.80, 0.20 } },
+        -- Gold sparks spat off its surface, as Fire's are but fewer, cooling from white-gold to amber.
+        { area = "surface", rate = 3, energyRate = 20, texture = "Spark", orient = true, wander = 120,
+          size = { 6, 10 }, life = { 0.5, 1.0 }, vx = { -12, 12 }, vy = { 25, 55 }, buoyancy = 18, drag = 0.9,
+          twinkle = 8, from = { 1.00, 1.00, 0.80 }, to = { 0.95, 0.60, 0.05 } },
+    },
+})
+
+-- Emerald: a channel's lime green, the game's wisps drifting off it as a gas.
+Themes.Register("emerald", {
+    name = "Emerald",
+    crackle    = { rate = 0, energyRate = 0 },
+    fillA      = { 0.30, 0.56, 0.05 },
+    fillB      = { 0.34, 0.62, 0.06 },
+    tip        = { 0.92, 1.00, 0.70 },
+    glow       = { 0.70, 1.00, 0.30 },
+    swirlA     = { 0.70, 0.95, 0.30 },
+    swirlB     = { 0.50, 0.85, 0.12 },
+    core       = { alpha = 0.2 },
+    shade      = { dark = 0.7, color = { 0.10, 0.28, 0.02 }, hot = 0.45, hotColor = { 0.70, 0.95, 0.35 } },
+    bubble     = { 0.90, 1.00, 0.70 },
+    splashFrom = { 0.85, 1.00, 0.55 },
+    splashTo   = { 0.45, 0.80, 0.10 },
+    -- Water veins at half strength as Spellfire's, flowing back along it as a channel runs out.
+    swirl      = { flow = { -1, 0 }, alpha = 0.8 },
+    burst      = { texture = "Glow", buoyancy = 25, drag = 1.6 },
+    ambient    = {
+        -- Wisps lifting off the surface, as the game's channel does: a gas asked to show a little more, so more of
+        -- them, a little bigger, longer-lived and less faint.
+        { area = "vapour", rate = 3.5, energyRate = 5, texture = "Wisp", blend = "BLEND", size = { 14, 23 },
+          life = { 1.4, 2.4 }, vx = { -8, -2 }, vy = { 2, 6 }, buoyancy = 1, drag = 0.8, grow = true, alpha = 0.65,
+          from = { 0.75, 1.00, 0.40 }, to = { 0.20, 0.50, 0.05 } },
+    },
+})
+
+-- Crimson: an interrupted cast's red, dark above and rosy below, cracked as the game's art is, crackling as the game's
+-- bar shakes.
+Themes.Register("crimson", {
+    name = "Crimson",
+    crackle    = { rate = 0.05, energyRate = 3, glow = 0.5, color = { 1.00, 0.55, 0.52 } },
+    fillA      = { 0.70, 0.10, 0.11 },
+    fillB      = { 0.76, 0.12, 0.13 },
+    tip        = { 1.00, 0.85, 0.85 },
+    glow       = { 1.00, 0.40, 0.38 },
+    swirlA     = { 1.00, 0.55, 0.55 },
+    swirlB     = { 0.95, 0.35, 0.34 },
+    core       = { alpha = 0.2 },
+    deepColor  = { 0.55, 0.00, 0.03 },
+    shade      = { dark = 0.85, color = { 0.25, 0.00, 0.01 }, hot = 0.85, hotColor = { 1.00, 0.50, 0.40 } },
+    bubble     = { 1.00, 0.82, 0.80 },
+    splashFrom = { 1.00, 0.70, 0.68 },
+    splashTo   = { 0.85, 0.10, 0.12 },
+    -- Dark cracks across it after the game's (make_media.py, Shards), fitted to the bar's height and held still. The
+    -- light cloud layer draws the same cracks lit and closer together, as the game's are lit along their edges, and
+    -- glowing cracks drift faint between them. All toned down with the other two's veins (asked for), its crackle too.
+    swirl      = { texture = "Cracks", flow = { 0.3, 0 }, alpha = 0.5 },
+    clouds     = { texture = "Shards", fit = true, still = true, scale = 1, dark = 0.5, light = 0.15 },
+    burst      = { texture = "Spark", orient = true, wander = 120, buoyancy = 10, drag = 1.4 },
+})
+
+-- Artisan: crafting's look, asked for, after the game's ApplyingCrafting fill as a screenshot of it shows (a Runecloth
+-- Bandage, 2026-12-11): a blue, dark navy at the top (about 14, 33, 65) to sky blue near the bottom (90, 191, 240), a
+-- pale line along its base. Calm as the other three (water veins at half strength, a dark top and a bright base), with
+-- small glints in it as a craft takes shape, and a shine thrown off when it completes.
+Themes.Register("artisan", {
+    name = "Artisan",
+    crackle    = { rate = 0, energyRate = 0 },
+    fillA      = { 0.17, 0.43, 0.73 },
+    fillB      = { 0.20, 0.49, 0.79 },
+    tip        = { 0.88, 0.97, 1.00 },
+    glow       = { 0.55, 0.85, 1.00 },
+    swirlA     = { 0.78, 0.93, 1.00 },
+    swirlB     = { 0.36, 0.70, 1.00 },
+    core       = { alpha = 0.2 },
+    shade      = { dark = 0.75, color = { 0.02, 0.08, 0.22 }, hot = 0.4, hotColor = { 0.62, 0.88, 1.00 } },
+    bubble     = { 0.85, 0.96, 1.00 },
+    splashFrom = { 0.90, 0.98, 1.00 },
+    splashTo   = { 0.25, 0.60, 0.95 },
+    swirl      = { flow = { 1, 0 }, alpha = 0.8 },
+    burst      = { texture = "Star", buoyancy = 30, drag = 1.4 },
+    ambient    = {
+        -- Glints catching the light in the liquid, building up as the craft nears its end (CastBar.Update).
+        { area = "liquid", rate = 2.5, energyRate = 6, texture = "Star", size = { 5, 9 }, life = { 0.5, 1.1 },
+          vx = { -2, 2 }, vy = { 0, 3 }, buoyancy = 0, drag = 1, twinkle = 4,
+          from = { 0.92, 0.98, 1.00 }, to = { 0.40, 0.75, 1.00 } },
     },
 })
 

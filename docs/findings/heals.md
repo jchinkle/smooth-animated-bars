@@ -47,6 +47,61 @@ the liquid drains; the player's own raid token is known by GUID or raid index wh
 only raid tokens count (the events come for both); the class is asked before any spell text, and a spell's reading is
 kept by ID.
 
+Seen in game: a druid's heals on party and raid frames still in the shared look. Likely, not confirmed: Forever's
+prediction counts heals over time, which no cast accounts for (Rejuvenation is instant, Regrowth heals on after its
+cast). So a group member's heal over time is kept too (`HealMarker.lua`, `hots`, `HotLanded`): from
+`UNIT_SPELLCAST_SUCCEEDED`, when its text reads as one (`Heals.HotSeconds`) and its caster is a healer, for as long as
+its text says, on the caster's target (`TargetsOf`) or, where that says nothing, on anyone. They are kept by member, as
+each awake marker asks at 20 fps. A heal known to be on the member now comes before those on someone we cannot tell;
+before, the two mixed into the shared look. `/sab heals` lists them ("heal over time").
+
+Seen in game (`/sab heals`, a party): every other member's cast came with its spell ID secret ("party3 cast a secret
+spell: unreadable"), so no spell of theirs can be read, at its start or its success, and the casts never gave the look
+in a group (the earlier "looks good" in a dungeon may have been the shared look). So, by what is readable of a member:
+- A healer class's cast (`UNIT_SPELLCAST_START`) at a group member (`TargetsOf`) is taken as a heal of its class's
+  school (a cast-time spell on a friend is a heal or a resurrection); at anyone else, or no one we can tell, not.
+- A healer class's spell landing on a group member (`UNIT_SPELLCAST_SUCCEEDED`) is taken as a heal over time of
+  `HOT_GUESS` (12 s, Rejuvenation's), its length being unreadable; a buff taken so only gives that member's others'
+  heals the healer's look a while.
+- Where nobody is known to be healing the member, the school the group's healers share (`GroupSchool`, every 2 s at
+  most): those with the healer role (`UnitGroupRolesAssigned`) if any has it, else those of a healer's class, the player
+  left out; the shared look where they differ.
+
+`Heals.CastSchool` now asks the class before the spell ("not a healer" for a mage's cast, "a secret spell" for a
+healer's). Seen in game since: a druid's cast heals in Nature. Not yet seen: which of the three gave it.
+
+## Other players' heals over time
+
+*Where:* `HealMarker.lua`, `HealMarker.Probe...`; asked for
+
+Seen in game: other players' heals over time do not show at all. The game's prediction (amountFromOthers) seems to
+leave them out, as the modern client's does. Asked for: both ways of showing them.
+1. Out of combat, from the members' buffs: another player's heal over time read off them (spell, caster, time left,
+   what its text says it heals), kept into combat until it runs out.
+2. In combat, where buffs cannot be read, from heals landing on the member (`UNIT_COMBAT` "HEAL", the school readable
+   on the player, the amount secret): a run of ticks shows the next tick coming, the secret amount handed to a bar.
+
+Neither source has been seen for other members, so first a probe in `/sab heals` (lines "Others' HoTs"): each member's
+buffs as the game gives them when it runs (how many; of those not the player's, the spell, caster, time left and heal
+read, or what is secret, or the error), and the last 10 heals landing on the player or a member (action, flag, school,
+whether the amount is secret, the time since the last on them, and since a group cast ended). Both were seen in game since, and the display is
+built on them (below). Each `/sab heals [note]` is also kept in the saved
+variables (`SmoothAnimatedBarsDB.healsProbe`, the last 20, with the note, time, zone and combat), read from Forever's
+`WTF\Account\*\SavedVariables\SmoothAnimatedBars.lua` after `/reload`.
+
+Seen in game (a warrior in a party with a healer, the probe's heal lines): heals on the player came as "HEAL" with the
+amount secret and the school always 1 (Physical), heals over time too, so the school says nothing of the healer. A
+run of them every 3.0 s (a heal over time ticking), with pairs landing together or 0.4 s apart (two heals at once).
+Not yet seen: heals landing on party members, and the buff lines.
+
+Seen in game (Maraudon, a party with a druid healer, out of combat, the saved report): every member's buffs readable,
+the others' with spell ID, caster token (party3) and expiration; a druid's Regrowth (9856) on party3 and party4 read as
+"heals 616 over 21 s" with 8.1 and 2.5 s left. Heals landing came for party1, party3 and party4 as for the player
+("HEAL", school 1, amount secret), every 3.0 s per member, some in pairs at 0.0 and 0.4 s. Seen in game in combat: every
+buff lookup threw ("Auras cannot be accessed when secret while tainted by 'SmoothAnimatedBars'"), and heals kept
+landing on the player, party1 and party2 every 3.0 s, many 0.0 to 0.5 s after some group member's cast ended (any
+cast: so only a healer's cast at that member may count a heal as its own).
+
 Not yet seen in game: group heals (Prayer of Healing, Chain Heal) look right only on the caster's target, and bandages
 take the caster's class look.
 
@@ -114,3 +169,37 @@ In game the heal marker's liquid hid the bar liquid's front and showed its own s
 lower, so sublevels do not seem to order liquids in separate clip frames (the mock does not model draw order).
 `HealMarker.lua` lays a seam of the bar's colour over the edge, which looked right in game. `Marker.lua` uses the same
 sublevels and has no seam.
+
+Built on that (`HealMarker.lua`, `OthersHots`): another liquid after others' heals (`m.hots`, made with the marker as
+others' is: made the first time one showed, it was made in combat, where frames on the game's bars are not made;
+BORDER -2..2 on unit frames, under others' heals; with others' on raid-style frames, no sublevels being free there).
+- Known: out of combat each member's buffs are read on `UNIT_AURA` (at most every 0.25 s a member), on
+  `PLAYER_REGEN_ENABLED` and `GROUP_ROSTER_UPDATE`: another player's heal over time with what its text heals
+  (`Heals.HotOf`), its caster's class's look, counted down by its ticks (`Heals.TICK_INTERVAL`) into combat. A lookup
+  that throws in combat stops the reads till combat ends. In combat one is let go when its member takes no heal for a
+  tick and 1.5 s more since it was read or last healed (dispelled, overwritten).
+- Ticks: a heal landing on a member a tick (or two) after another, or a tick after a healer's spell landed on them
+  (`HotLanded`), is a heal over time ticking: the next tick shown, the last tick's secret amount handed to the run,
+  while ticks keep coming (0.6 s grace), in combat only (out of combat the buffs say exactly). The look from
+  `OthersSchool`, the school always being 1. A heal within 0.5 s after a healer's cast at the member, or the player's
+  own cast-time spell, ended is that cast's, and one that landed 0.5 s before such a cast's end is taken back
+  (`CastEnded`: the events come in either order); while the player's own heals are on the member, ticks are left out
+  (theirs cannot be told apart). Known amounts are shown before ticks. Not tried: telling a cast's heal from a tick by
+  `UNIT_HEAL_PREDICTION` (a cast moves the prediction, a tick may not), which would also catch a healer's casts whose
+  target cannot be told (never in `casting`).
+
+From a review: `UNIT_SPELLCAST_SUCCEEDED` comes at a channel's start and for an instant used during a cast, so it ends
+no cast (it had cut a druid's Tranquility's look short); a heal over time guessed from a secret spell (a shield, a
+buff, a direct heal as well) gives its look only, never a first tick; others' pool reaches the bar's end as before with
+the heals-over-time liquid after it (it had been cut square while a shield moves the health's front); no seam is drawn
+from others' liquid while it is faded out or drained; the Others' Heals colour recolours the new liquid too; a raid's
+roster changes are read once they settle (1 s), and a cast's end looks only at members heals were seen on.
+
+A second review: a member's key is the same in combat as out of it (`MemberKey`: `Heals.KeyOf`, its GUID kept per token
+as it may come back secret in combat, forgotten as the group changes); a buff's caster is the player by `IsMe` (GUIDs
+too, `UnitIsUnit` may be secret); a secret buff leaves what is known as it was; a cast ends only by an event of its own
+cast GUID (another spell pressed mid-cast fails with its own); Heal Marker turned on reads the group's buffs at once;
+the probe leaves the player's raid token and casts' successes out.
+
+Seen in game (a dungeon with a druid healer): working well. Not yet seen apart: the known amounts against the ticks,
+raid-style frames in a raid.
